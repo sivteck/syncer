@@ -61,6 +61,17 @@ pub enum RepoOp {
 }
 
 @derive(Eq)
+pub struct DivergenceInfo {
+    diverged: bool = false
+    branch: str = ""
+    ahead_count: u64 = 0u64
+    behind_count: u64 = 0u64
+    merge_base: str = ""
+    local_only_commits: Vec<str> = []
+    remote_only_commits: Vec<str> = []
+}
+
+@derive(Eq)
 pub struct RepoStatus {
     checked: bool = false
     cloned: bool = false
@@ -75,6 +86,7 @@ pub struct RepoStatus {
     local_file_count: u64 = 0u64
     preview_items: Vec<str> = []
     preview_label: str = ""
+    divergence: DivergenceInfo = DivergenceInfo {}
     last_summary: str = ""
     last_error: str = ""
 }
@@ -111,6 +123,9 @@ pub enum PendingAction {
     Push
     PreviewPull
     PreviewPush
+    ResetToRemote
+    RebaseOntoRemote
+    MergeRemote
 }
 
 @derive(Eq)
@@ -125,6 +140,9 @@ pub enum WorkerReq {
     PullRepo { target: RepoConfig }
     PushRepo { target: RepoConfig }
     PreviewRsync { target: RepoConfig, pull: bool }
+    ResetToRemoteWithBackup { target: RepoConfig }
+    RebaseOntoRemote { target: RepoConfig }
+    MergeRemote { target: RepoConfig }
     ConnectHost { host: str, password: Option<str>, retry_repo_id: str, retry_action: PendingAction }
     DisconnectHost { host: str }
     CheckHost { host: str }

@@ -491,6 +491,33 @@ pub fn format_cmd_output_lines(stdout: str, stderr: str) -> Vec<str> {
 }
 
 pub fn first_error_line(stderr: str, stdout: str, fallback: str) -> str {
+    // 1. Prefer high-signal fatal/error/rejected lines over verbose `hint:` boilerplate.
+    for line in stderr.lines() {
+        let t = line.trim()
+        if t.starts_with("fatal:") || t.starts_with("error:") || t.starts_with("! [rejected]") {
+            return t
+        }
+    }
+    for line in stdout.lines() {
+        let t = line.trim()
+        if t.starts_with("fatal:") || t.starts_with("error:") || t.starts_with("! [rejected]") {
+            return t
+        }
+    }
+    // 2. Otherwise prefer non-hint lines.
+    for line in stderr.lines() {
+        let t = line.trim()
+        if !t.is_empty() && !t.starts_with("hint:") {
+            return t
+        }
+    }
+    for line in stdout.lines() {
+        let t = line.trim()
+        if !t.is_empty() && !t.starts_with("hint:") {
+            return t
+        }
+    }
+    // 3. Final fallback to any non-empty output line.
     for line in stderr.lines() {
         let t = line.trim()
         if !t.is_empty() {
@@ -504,4 +531,123 @@ pub fn first_error_line(stderr: str, stdout: str, fallback: str) -> str {
         }
     }
     fallback.clone()
+}
+
+pub fn inspect_divergence(local_repo: str, branch: str) -> DivergenceInfo needs { std.sys.Process } {
+    let counts_res = run_cmd(
+        "git",
+        ["-C", local_repo.clone(), "rev-list", "--left-right", "--count", "HEAD...FETCH_HEAD"],
+        "",
+        15u64,
+        .None,
+    )
+    if !counts_res.ok {
+        return DivergenceInfo {}
+    }
+    let parts = counts_res.stdout.trim().split("\t")
+    if parts.len() < 2u64 {
+        return DivergenceInfo {}
+    }
+    let ahead: u64 = try { std.num.parse_u64(parts[0u64].trim())? } catch {
+        std.Malformed { .. } => 0u64
+        std.Overflow {} => 0u64
+    }
+    let behind: u64 = try { std.num.parse_u64(parts[1u64].trim())? } catch {
+        std.Malformed { .. } => 0u64
+        std.Overflow {} => 0u64
+    }
+    if ahead == 0u64 || behind == 0u64 {
+        return DivergenceInfo {}
+    }
+
+    let merge_base = ""
+    let mb_res = run_cmd("git", ["-C", local_repo.clone(), "merge-base", "HEAD", "FETCH_HEAD"], "", 15u64, .None)
+    if mb_res.ok {
+        let sha = mb_res.stdout.trim()
+        if !sha.is_empty() {
+            let mb_log = run_cmd("git", ["-C", local_repo.clone(), "log", "-1", "--oneline", sha], "", 10u64, .None)
+            merge_base = mb_log.stdout.trim()
+        }
+    }
+
+    let local_only: Vec<str> = []
+    let l_res = run_cmd("git", ["-C", local_repo.clone(), "log", "--oneline", "-n", "6", "FETCH_HEAD..HEAD"], "", 15u64, .None)
+    if l_res.ok {
+        for line in l_res.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() { local_only.push(move t) }
+        }
+    }
+
+    let remote_only: Vec<str> = []
+    let r_res = run_cmd("git", ["-C", local_repo.clone(), "log", "--oneline", "-n", "6", "HEAD..FETCH_HEAD"], "", 15u64, .None)
+    if r_res.ok {
+        for line in r_res.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() { remote_only.push(move t) }
+        }
+    }
+
+    DivergenceInfo {
+        diverged: true
+        branch: branch.clone()
+        ahead_count: ahead
+        behind_count: behind
+        merge_base
+        local_only_commits: local_only
+        remote_only_commits: remote_only
+    }
+}
+
+pub fn pick_unique_backup_branch(local_repo: str, branch: str) -> str needs { std.sys.Process } {
+    let safe_b = branch.replace("/", "-")
+    if safe_b.is_empty() { safe_b = "main" }
+    let short_res = run_cmd("git", ["-C", local_repo.clone(), "rev-parse", "--short", "HEAD"], "", 10u64, .None)
+    let sha = short_res.stdout.trim()
+    let base = if sha.is_empty() { "backup-mac-$safe_b" } else { "backup-mac-$safe_b-$sha" }
+
+    let exists = run_cmd("git", ["-C", local_repo.clone(), "show-ref", "--verify", "--quiet", "refs/heads/$base"], "", 10u64, .None).ok
+    if !exists {
+        return base
+    }
+    let n: u64 = 2u64
+    while n < 1000u64 {
+        let cand = "${base}-$n"
+        let c_exists = run_cmd("git", ["-C", local_repo.clone(), "show-ref", "--verify", "--quiet", "refs/heads/$cand"], "", 10u64, .None).ok
+        if !c_exists {
+            return cand
+        }
+        n += 1u64
+    }
+    "${base}-extra"
+}
+
+/// Safely creates a local backup branch at HEAD, verifies it succeeded, and ONLY THEN
+/// resets the current branch to FETCH_HEAD. Refuses to run if the working tree has
+/// uncommitted edits so local work can never be destroyed.
+pub fn backup_and_reset_to_fetch_head(
+    local_repo: str,
+    branch: str,
+) -> (bool, str, str) needs { std.sys.Process, std.sys.Fs } {
+    let pre = inspect_local_status(local_repo)
+    if !pre.cloned || !pre.has_commits {
+        return (false, "", "Repository is not cloned or has no commits.")
+    }
+    if pre.dirty_count > 0u64 {
+        return (false, "", "Refusing reset: ${pre.dirty_count} uncommitted local edit(s) exist. Commit or stash them first.")
+    }
+
+    let backup_name = pick_unique_backup_branch(local_repo, branch)
+    let bk_res = run_cmd("git", ["-C", local_repo.clone(), "branch", "--", backup_name.clone(), "HEAD"], "", 15u64, .None)
+    if !bk_res.ok {
+        let err = first_error_line(bk_res.stderr, bk_res.stdout, "Failed to create safety backup branch $backup_name")
+        return (false, "", err)
+    }
+
+    let rst_res = run_cmd("git", ["-C", local_repo.clone(), "reset", "--hard", "FETCH_HEAD"], "", 30u64, .None)
+    if !rst_res.ok {
+        let err = first_error_line(rst_res.stderr, rst_res.stdout, "git reset --hard FETCH_HEAD failed")
+        return (false, backup_name, err)
+    }
+    (true, backup_name, "")
 }

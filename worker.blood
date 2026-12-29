@@ -51,7 +51,7 @@ pub fn run_worker(
                             emit(res_sink, .RepoLog { repo_id: retry_repo_id.clone(), level: .Err, text: "[ERROR] $error" })
                             let st = RepoStatus {}
                             let op = match retry_action {
-                                .Pull => RepoOp.Pulling
+                                .Pull | .ResetToRemote | .RebaseOntoRemote | .MergeRemote => RepoOp.Pulling
                                 .Push => RepoOp.Pushing
                                 .PreviewPull | .PreviewPush => RepoOp.Previewing
                                 _ => RepoOp.Idle
@@ -100,6 +100,18 @@ pub fn run_worker(
             .PreviewRsync { target, pull } => {
                 askpass_seq += 1u64
                 handle_rsync(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target, pull, true)
+            }
+            .ResetToRemoteWithBackup { target } => {
+                askpass_seq += 1u64
+                handle_reset_to_remote_with_backup(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target)
+            }
+            .RebaseOntoRemote { target } => {
+                askpass_seq += 1u64
+                handle_rebase_onto_remote(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target)
+            }
+            .MergeRemote { target } => {
+                askpass_seq += 1u64
+                handle_merge_remote(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target)
             }
         }
     }
@@ -171,7 +183,7 @@ priv fn ensure_ssh_for_op(
             emit(res_sink, .HostUpdated { host: host.clone(), conn: .Error, detail: error.clone() })
             emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $error" })
             let op = match action {
-                .Pull => RepoOp.Pulling
+                .Pull | .ResetToRemote | .RebaseOntoRemote | .MergeRemote => RepoOp.Pulling
                 .Push => RepoOp.Pushing
                 .PreviewPull | .PreviewPush => RepoOp.Previewing
                 _ => RepoOp.Idle
@@ -352,7 +364,7 @@ priv fn handle_pull(
     emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Fast-forwarding $branch..." })
     let merge_res = run_cmd(
         "git",
-        ["-C", local_repo.clone(), "merge", "--ff-only", "FETCH_HEAD"],
+        ["-C", local_repo.clone(), "-c", "advice.diverging=false", "merge", "--ff-only", "FETCH_HEAD"],
         "",
         60u64,
         .None,
@@ -360,6 +372,16 @@ priv fn handle_pull(
     emit_cmd_logs(res_sink, repo_id, merge_res.ok, merge_res.stdout, merge_res.stderr)
     let post = inspect_local_status(local_repo)
     if !merge_res.ok {
+        let div = inspect_divergence(local_repo, branch)
+        if div.diverged {
+            emit_divergence_logs(res_sink, repo_id, div)
+            let err = "Diverged on $branch (${div.ahead_count} Mac-only, ${div.behind_count} Linux-only) — choose a resolution below."
+            post.divergence = move div
+            emit(res_sink, .RepoOpFinished {
+                repo_id: repo_id.clone(), op: .Pulling, ok: false, warn_only: false, summary: "Branches diverged", error: err, status: post
+            })
+            return
+        }
         let err = first_error_line(merge_res.stderr, merge_res.stdout, "Fast-forward merge failed (branches diverged)")
         emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
         emit(res_sink, .RepoOpFinished {
@@ -478,7 +500,7 @@ priv fn handle_push(
     let ssh_cmd = git_ssh_command(sock)
     let push_res = run_cmd(
         "git",
-        ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "push", "--", remote_url, "HEAD:refs/heads/$branch"],
+        ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "push", "--", remote_url.clone(), "HEAD:refs/heads/$branch"],
         "",
         180u64,
         .None,
@@ -486,6 +508,28 @@ priv fn handle_push(
     emit_cmd_logs(res_sink, repo_id, push_res.ok, push_res.stdout, push_res.stderr)
     let post = inspect_local_status(local_repo)
     if !push_res.ok {
+        let is_non_ff = push_res.stderr.contains("non-fast-forward") || push_res.stderr.contains("fetch first") || push_res.stderr.contains("[rejected]")
+        if is_non_ff {
+            let f_res = run_cmd(
+                "git",
+                ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "fetch", "--", remote_url, branch.clone()],
+                "",
+                60u64,
+                .None,
+            )
+            if f_res.ok {
+                let div = inspect_divergence(local_repo, branch)
+                if div.diverged {
+                    emit_divergence_logs(res_sink, repo_id, div)
+                    let err = "Diverged on $branch (${div.ahead_count} Mac-only, ${div.behind_count} Linux-only) — choose a resolution below."
+                    post.divergence = move div
+                    emit(res_sink, .RepoOpFinished {
+                        repo_id: repo_id.clone(), op: .Pushing, ok: false, warn_only: false, summary: "Branches diverged", error: err, status: post
+                    })
+                    return
+                }
+            }
+        }
         let err = first_error_line(push_res.stderr, push_res.stdout, "Failed to push $name")
         emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
         emit(res_sink, .RepoOpFinished {
@@ -501,6 +545,251 @@ priv fn handle_push(
         ok: true
         warn_only: false
         summary: "Pushed $name ($branch)"
+        error: ""
+        status: post
+    })
+}
+
+priv fn emit_divergence_logs(sink: std.sync.Sink<WorkerEvent>, repo_id: str, div: DivergenceInfo) {
+    emit(sink, .RepoLog {
+        repo_id: repo_id.clone()
+        level: .Warn
+        text: "Diverged on ${div.branch}: ${div.ahead_count} commit(s) only on Mac, ${div.behind_count} only on Linux"
+    })
+    if !div.merge_base.is_empty() {
+        emit(sink, .RepoLog { repo_id: repo_id.clone(), level: .Info, text: "Common ancestor: ${div.merge_base}" })
+    }
+    for c in div.local_only_commits {
+        emit(sink, .RepoLog { repo_id: repo_id.clone(), level: .Info, text: "  [Mac only]   $c" })
+    }
+    for c in div.remote_only_commits {
+        emit(sink, .RepoLog { repo_id: repo_id.clone(), level: .Info, text: "  [Linux only] $c" })
+    }
+}
+
+priv fn fetch_fresh_for_resolution(
+    res_sink: std.sync.Sink<WorkerEvent>,
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    askpass_seq: u64,
+    target: RepoConfig,
+    pending: PendingAction,
+) -> Option<(str, RepoStatus)> needs { std.sys.Process, std.sys.Fs, SecHost } {
+    let repo_id = target.id.clone()
+    let local_repo = target.local_repo.clone()
+    let remote_host = target.remote_host.clone()
+    let remote_repo = target.remote_repo.clone()
+
+    if (try validate_repo_config(target)) is .Err(ve) {
+        let err = ve.message()
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id, op: .Pulling, ok: false, warn_only: false, summary: "Invalid config", error: err, status: RepoStatus {}
+        })
+        return .None
+    }
+
+    let pre = inspect_local_status(local_repo)
+    if !pre.cloned || !pre.has_commits {
+        let err = "Repository must be cloned with commits before resolving divergence."
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id, op: .Pulling, ok: false, warn_only: false, summary: "Resolution blocked", error: err, status: pre
+        })
+        return .None
+    }
+    if pre.dirty_count > 0u64 {
+        let err = "Commit or stash ${pre.dirty_count} uncommitted local edit(s) before resolving divergence."
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Warn, text: "[WARN] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id, op: .Pulling, ok: false, warn_only: true, summary: "Working tree dirty", error: err, status: pre
+        })
+        return .None
+    }
+
+    let branch = if pre.detached || pre.branch.is_empty() { "main" } else { pre.branch.clone() }
+    if (try validate_branch_name(branch)) is .Err(be) {
+        let err = be.message()
+        emit(res_sink, .RepoOpFinished {
+            repo_id, op: .Pulling, ok: false, warn_only: false, summary: "Invalid branch", error: err, status: pre
+        })
+        return .None
+    }
+
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Connecting to $remote_host..." })
+    let .Some(sock) = ensure_ssh_for_op(
+        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, remote_host, repo_id, pending,
+    ) else {
+        emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Idle, detail: "" })
+        return .None
+    }
+
+    let ssh_cmd = git_ssh_command(sock)
+    let remote_url = "ssh://${remote_host}${remote_repo}"
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Fetching latest $branch from Linux..." })
+    let fetch_args: Vec<str> = if pre.is_shallow {
+        ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "fetch", "--unshallow", "--", remote_url, branch.clone()]
+    } else {
+        ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "fetch", "--", remote_url, branch.clone()]
+    }
+    let fetch_res = run_cmd("git", fetch_args.view_of(), "", 120u64, .None)
+    emit_cmd_logs(res_sink, repo_id, fetch_res.ok, fetch_res.stdout, fetch_res.stderr)
+    if !fetch_res.ok {
+        let err = first_error_line(fetch_res.stderr, fetch_res.stdout, "git fetch failed")
+        let post = inspect_local_status(local_repo)
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id, op: .Pulling, ok: false, warn_only: false, summary: "Fetch failed", error: err, status: post
+        })
+        return .None
+    }
+    .Some((branch, pre))
+}
+
+priv fn handle_reset_to_remote_with_backup(
+    res_sink: std.sync.Sink<WorkerEvent>,
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    askpass_seq: u64,
+    target: RepoConfig,
+) needs { std.sys.Process, std.sys.Fs, SecHost } {
+    let repo_id = target.id.clone()
+    let name = target.name.clone()
+    let local_repo = target.local_repo.clone()
+
+    let .Some((branch, pre)) = fetch_fresh_for_resolution(
+        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, .ResetToRemote,
+    ) else {
+        return
+    }
+
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Step, text: "==> Saving backup branch & resetting $name ($branch) to Linux HEAD" })
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Creating backup branch & resetting..." })
+
+    let (ok, backup_name, err_msg) = backup_and_reset_to_fetch_head(local_repo, branch)
+    let post = inspect_local_status(local_repo)
+    if !ok {
+        let div = inspect_divergence(local_repo, branch)
+        if div.diverged { post.divergence = move div }
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err_msg" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id, op: .Pulling, ok: false, warn_only: false, summary: "Backup & reset failed", error: err_msg, status: post
+        })
+        return
+    }
+
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Ok, text: "Saved local commits to branch '$backup_name' (was: ${pre.head_short})" })
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Ok, text: "Reset $branch to Linux HEAD: ${post.head_short}" })
+    emit(res_sink, .RepoOpFinished {
+        repo_id
+        op: .Pulling
+        ok: true
+        warn_only: false
+        summary: "Reset to Linux (saved $backup_name)"
+        error: ""
+        status: post
+    })
+}
+
+priv fn handle_rebase_onto_remote(
+    res_sink: std.sync.Sink<WorkerEvent>,
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    askpass_seq: u64,
+    target: RepoConfig,
+) needs { std.sys.Process, std.sys.Fs, SecHost } {
+    let repo_id = target.id.clone()
+    let name = target.name.clone()
+    let local_repo = target.local_repo.clone()
+
+    let .Some((branch, _)) = fetch_fresh_for_resolution(
+        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, .RebaseOntoRemote,
+    ) else {
+        return
+    }
+
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Step, text: "==> Rebasing $name ($branch) onto Linux HEAD" })
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Rebasing onto Linux HEAD..." })
+
+    let rb_res = run_cmd("git", ["-C", local_repo.clone(), "rebase", "FETCH_HEAD"], "", 120u64, .None)
+    emit_cmd_logs(res_sink, repo_id, rb_res.ok, rb_res.stdout, rb_res.stderr)
+    if !rb_res.ok {
+        let _ = run_cmd("git", ["-C", local_repo.clone(), "rebase", "--abort"], "", 30u64, .None)
+        let post = inspect_local_status(local_repo)
+        let div = inspect_divergence(local_repo, branch)
+        if div.diverged { post.divergence = move div }
+        let err = "Rebase hit a conflict (aborted cleanly). Use 'Backup & Use Linux' or resolve in Terminal."
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Warn, text: "[WARN] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id, op: .Pulling, ok: false, warn_only: true, summary: "Rebase conflict (aborted)", error: err, status: post
+        })
+        return
+    }
+
+    let post = inspect_local_status(local_repo)
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Ok, text: "Rebased $branch cleanly. HEAD: ${post.head_short} (ready to Push to Linux)" })
+    emit(res_sink, .RepoOpFinished {
+        repo_id
+        op: .Pulling
+        ok: true
+        warn_only: false
+        summary: "Rebased $name onto Linux (ready to push)"
+        error: ""
+        status: post
+    })
+}
+
+priv fn handle_merge_remote(
+    res_sink: std.sync.Sink<WorkerEvent>,
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    askpass_seq: u64,
+    target: RepoConfig,
+) needs { std.sys.Process, std.sys.Fs, SecHost } {
+    let repo_id = target.id.clone()
+    let name = target.name.clone()
+    let local_repo = target.local_repo.clone()
+
+    let .Some((branch, _)) = fetch_fresh_for_resolution(
+        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, .MergeRemote,
+    ) else {
+        return
+    }
+
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Step, text: "==> Merging Linux HEAD into $name ($branch)" })
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Merging Linux commits..." })
+
+    let mg_res = run_cmd("git", ["-C", local_repo.clone(), "merge", "--no-edit", "FETCH_HEAD"], "", 120u64, .None)
+    emit_cmd_logs(res_sink, repo_id, mg_res.ok, mg_res.stdout, mg_res.stderr)
+    if !mg_res.ok {
+        let _ = run_cmd("git", ["-C", local_repo.clone(), "merge", "--abort"], "", 30u64, .None)
+        let post = inspect_local_status(local_repo)
+        let div = inspect_divergence(local_repo, branch)
+        if div.diverged { post.divergence = move div }
+        let err = "Merge hit a conflict (aborted cleanly). Use 'Backup & Use Linux' or resolve in Terminal."
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Warn, text: "[WARN] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id, op: .Pulling, ok: false, warn_only: true, summary: "Merge conflict (aborted)", error: err, status: post
+        })
+        return
+    }
+
+    let post = inspect_local_status(local_repo)
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Ok, text: "Merged Linux commits cleanly. HEAD: ${post.head_short} (ready to Push to Linux)" })
+    emit(res_sink, .RepoOpFinished {
+        repo_id
+        op: .Pulling
+        ok: true
+        warn_only: false
+        summary: "Merged Linux into $name (ready to push)"
         error: ""
         status: post
     })

@@ -1479,3 +1479,110 @@ test "verify: MCP session handshake, tools, resources, and security guards" {
         assert res2.contains("init commit")
     }
 }
+
+test "verify: first_error_line prioritizes fatal/error over git hint lines" {
+    let stderr = "hint: Diverging branches can't be fast-forwarded, you need to either:\nhint:\nhint:   git merge\nfatal: Not possible to fast-forward, aborting.\n"
+    let got = first_error_line(stderr, "", "fallback")
+    assert got == "fatal: Not possible to fast-forward, aborting."
+}
+
+test "integration: inspect_divergence and backup_and_reset_to_fetch_head preserve Mac commits safely" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("syncer-div-test-")?
+        defer { let _ = try tmp.close() }
+        let base = tmp.path()
+        let linux_repo = "$base/linux"
+        let mac_repo = "$base/mac"
+        std.sys.Fs.make_dir_all(linux_repo)?
+
+        // 1. Common ancestor on "linux"
+        assert run_cmd("git", ["init", "-b", "main", "--", linux_repo.clone()], "", 15u64, .None).ok
+        assert run_cmd("git", ["-C", linux_repo.clone(), "config", "user.email", "t@example.com"], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", linux_repo.clone(), "config", "user.name", "Tester"], "", 10u64, .None).ok
+        std.sys.write_text("$linux_repo/app.txt", "base\n")?
+        assert run_cmd("git", ["-C", linux_repo.clone(), "add", "."], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", linux_repo.clone(), "commit", "-m", "common base"], "", 10u64, .None).ok
+
+        // 2. Clone into "mac"
+        assert run_cmd("git", ["clone", "--", linux_repo.clone(), mac_repo.clone()], "", 15u64, .None).ok
+        assert run_cmd("git", ["-C", mac_repo.clone(), "config", "user.email", "t@example.com"], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", mac_repo.clone(), "config", "user.name", "Tester"], "", 10u64, .None).ok
+
+        // 3. Create 1 Linux-only commit and 1 Mac-only commit (diverged!)
+        std.sys.write_text("$linux_repo/linux.txt", "from linux\n")?
+        assert run_cmd("git", ["-C", linux_repo.clone(), "add", "."], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", linux_repo.clone(), "commit", "-m", "linux change"], "", 10u64, .None).ok
+
+        std.sys.write_text("$mac_repo/mac.txt", "from mac\n")?
+        assert run_cmd("git", ["-C", mac_repo.clone(), "add", "."], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", mac_repo.clone(), "commit", "-m", "mac change"], "", 10u64, .None).ok
+        let mac_sha = run_cmd("git", ["-C", mac_repo.clone(), "rev-parse", "HEAD"], "", 10u64, .None).stdout.trim()
+        let linux_sha = run_cmd("git", ["-C", linux_repo.clone(), "rev-parse", "HEAD"], "", 10u64, .None).stdout.trim()
+
+        // 4. Fetch Linux into FETCH_HEAD and inspect divergence
+        assert run_cmd("git", ["-C", mac_repo.clone(), "fetch", "--", linux_repo.clone(), "main"], "", 15u64, .None).ok
+        let div = inspect_divergence(mac_repo, "main")
+        assert div.diverged
+        assert div.ahead_count == 1u64
+        assert div.behind_count == 1u64
+        assert div.merge_base.contains("common base")
+        assert div.local_only_commits.len() == 1u64 && div.local_only_commits[0u64].contains("mac change")
+        assert div.remote_only_commits.len() == 1u64 && div.remote_only_commits[0u64].contains("linux change")
+
+        // 5. Dirty tree MUST block backup_and_reset_to_fetch_head
+        std.sys.write_text("$mac_repo/uncommitted.txt", "wip\n")?
+        let (ok_dirty, _, err_dirty) = backup_and_reset_to_fetch_head(mac_repo, "main")
+        assert !ok_dirty
+        assert err_dirty.contains("uncommitted")
+        std.sys.Fs.remove("$mac_repo/uncommitted.txt")?
+
+        // 6. Clean tree creates backup-mac-* branch at old Mac HEAD and resets HEAD to Linux HEAD!
+        let (ok_rst, bk_branch, err_rst) = backup_and_reset_to_fetch_head(mac_repo, "main")
+        assert ok_rst
+        assert err_rst.is_empty()
+        assert bk_branch.starts_with("backup-mac-main-")
+
+        let new_head = run_cmd("git", ["-C", mac_repo.clone(), "rev-parse", "HEAD"], "", 10u64, .None).stdout.trim()
+        let bk_sha = run_cmd("git", ["-C", mac_repo.clone(), "rev-parse", bk_branch], "", 10u64, .None).stdout.trim()
+        assert new_head == linux_sha
+        assert bk_sha == mac_sha
+    }
+}
+
+test "ui smoke: Diverged Branches card and inline backup-reset confirm render cleanly" {
+    let cfg = AppConfig {
+        version: 1u64
+        theme: "dark"
+        desktop_notifications: false
+        run_in_background: true
+        repos: sample_repos()
+    }
+    let s = AppState.from_config("/Users/dev", move cfg)
+    s.started = true
+    s.repos[0u64].status.checked = true
+    s.repos[0u64].status.cloned = true
+    s.repos[0u64].status.branch = "main"
+    s.repos[0u64].status.has_commits = true
+    s.repos[0u64].status.divergence = DivergenceInfo {
+        diverged: true
+        branch: "main"
+        ahead_count: 1u64
+        behind_count: 2u64
+        merge_base: "8b5ed22 Common ancestor commit"
+        local_only_commits: ["1a2b3c4 Local Mac tweak"]
+        remote_only_commits: ["9f8e7d6 Remote Linux fix", "5c4b3a2 Remote feature"]
+    }
+
+    let scene = ui.Scene.new<Msg>(980.0, 660.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let k1 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
+    assert !(k1 is ui.engine.FrameKind.Idle)
+
+    // Render inline confirm strip in Light Mode
+    s.confirm_reset_repo_id = s.repos[0u64].config.id.clone()
+    s.theme = .Light
+    scene.invalidate()
+    let k2 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
+    assert !(k2 is ui.engine.FrameKind.Idle)
+}
