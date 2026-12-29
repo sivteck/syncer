@@ -1071,3 +1071,173 @@ test "regression: PullAll across 3 repos retries all repos after single Keychain
         std.sync.Channel.release(move res_ch)
     }
 }
+
+test "verify: taskbar selective Pull/Push only queues checked entries" {
+    provide {
+        std.sys.MemFs
+        ui.desktop.Host.Memory
+        ui.desktop.CredentialHost.Memory
+        TrayHost.Noop
+        SecHost.Noop
+    } {
+        let host = "dev@example.local"
+        let cfg = AppConfig {
+            version: 1u64
+            theme: "dark"
+            desktop_notifications: false
+            run_in_background: true
+            repos: [
+                RepoConfig { id: "r1", name: "r1", remote_host: host.clone(), remote_repo: "/home/dev/r1", local_repo: "/Users/dev/r1" }
+                RepoConfig { id: "r2", name: "r2", remote_host: host.clone(), remote_repo: "/home/dev/r2", local_repo: "/Users/dev/r2" }
+                RepoConfig { id: "r3", name: "r3", remote_host: host.clone(), remote_repo: "/home/dev/r3", local_repo: "/Users/dev/r3" }
+            ]
+        }
+        let s = AppState.from_config("/Users/dev", move cfg)
+        s.started = true
+        for i in 0u64..3u64 {
+            s.repos[i].status = RepoStatus {
+                checked: true, cloned: true, branch: "main", detached: false, has_commits: true, dirty_count: 0u64,
+            }
+        }
+        // All 3 start checked by default
+        assert s.tray_checked_count() == 3u64
+
+        let req_ch = std.sync.Channel.new<WorkerReq>(0u64)
+        let res_ch = std.sync.Channel.new<WorkerEvent>(0u64)
+        let req_sink = req_ch.sink()
+        let tried_kc: Vec<str> = []
+        let cmds = ui.Cmds.new<Msg>()
+
+        // Uncheck r2, pull selected -> only r1 and r3 queued
+        update_app(mut s, .TrayToggleRepo { id: "r2" }, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert s.tray_checked_count() == 2u64
+        assert !s.tray_is_checked("r2")
+
+        update_app(mut s, .PullTraySelected, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert s.repos[0u64].op is .Pulling
+        assert s.repos[1u64].op is .Idle
+        assert s.repos[2u64].op is .Pulling
+
+        let pulled: Vec<str> = []
+        loop {
+            match req_ch.try_recv() {
+                .Ok(.PullRepo { target }) => pulled.push(target.id)
+                _ => break
+            }
+        }
+        assert pulled == ["r1", "r3"]
+
+        // Reset ops, Select None -> Select only r2 -> Push selected
+        s.repos[0u64].op = .Idle
+        s.repos[2u64].op = .Idle
+        update_app(mut s, .TraySelectNone, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert s.tray_checked_count() == 0u64
+        update_app(mut s, .TrayToggleRepo { id: "r2" }, mut cmds, req_sink, res_ch, mut tried_kc)
+        update_app(mut s, .PushTraySelected, mut cmds, req_sink, res_ch, mut tried_kc)
+
+        let pushed: Vec<str> = []
+        loop {
+            match req_ch.try_recv() {
+                .Ok(.PushRepo { target }) => pushed.push(target.id)
+                _ => break
+            }
+        }
+        assert pushed == ["r2"]
+
+        // Select All restores all 3
+        update_app(mut s, .TraySelectAll, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert s.tray_checked_count() == 3u64
+
+        std.sync.Sink.release(move req_sink)
+        std.sync.Channel.release(move req_ch)
+        std.sync.Channel.release(move res_ch)
+    }
+}
+
+test "verify: background mode hides main window on close and auto-reveals on SSH auth" {
+    provide {
+        std.sys.MemFs
+        ui.desktop.Host.Memory
+        ui.desktop.CredentialHost.Memory
+        TrayHost.Noop
+        SecHost.Noop
+    } {
+        let host = "dev@example.local"
+        let cfg = AppConfig {
+            version: 1u64
+            theme: "dark"
+            desktop_notifications: false
+            run_in_background: true
+            repos: [
+                RepoConfig { id: "r1", name: "r1", remote_host: host.clone(), remote_repo: "/home/dev/r1", local_repo: "/Users/dev/r1" }
+            ]
+        }
+        let s = AppState.from_config("/Users/dev", move cfg)
+        s.started = true
+        assert s.main_window_visible
+        assert s.run_in_background
+
+        let req_ch = std.sync.Channel.new<WorkerReq>(0u64)
+        let res_ch = std.sync.Channel.new<WorkerEvent>(0u64)
+        let req_sink = req_ch.sink()
+        let res_sink = res_ch.sink()
+        let tried_kc: Vec<str> = []
+        let cmds = ui.Cmds.new<Msg>()
+
+        // 1. Closing window in background mode hides main window without quitting
+        update_app(mut s, .MainWindowCloseRequested, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert !s.main_window_visible
+        assert !s.quitting
+
+        // 2. If SSH password auth is needed while running in background, main window auto-reveals!
+        let _ = res_sink.try_send(.AuthNeeded {
+            host: host.clone()
+            reason: "Password required"
+            retry_repo_id: "r1"
+            retry_action: .Pull
+        })
+        update_app(mut s, .PollWorker, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert s.auth_dialog.open
+        assert s.main_window_visible
+
+        // 3. Disabling background mode makes window close quit cleanly
+        update_app(mut s, .ToggleRunInBackground, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert !s.run_in_background
+        update_app(mut s, .MainWindowCloseRequested, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert s.quitting
+
+        std.sync.Sink.release(move req_sink)
+        std.sync.Sink.release(move res_sink)
+        std.sync.Channel.release(move req_ch)
+        std.sync.Channel.release(move res_ch)
+    }
+}
+
+test "ui smoke: Light Mode main view and Dark/Light taskbar popover render cleanly" {
+    let cfg = AppConfig {
+        version: 1u64
+        theme: "light"
+        desktop_notifications: true
+        run_in_background: true
+        repos: sample_repos()
+    }
+    let s = AppState.from_config("/Users/dev", move cfg)
+    s.started = true
+    s.set_host_state("dev@box.lan", .Connected, "Connected")
+
+    let scene = ui.Scene.new<Msg>(980.0, 660.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let k1 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
+    assert !(k1 is ui.engine.FrameKind.Idle)
+
+    let sz = s.tray_panel_size()
+    let tray_scene = ui.Scene.new<Msg>(sz.w, sz.h)
+    let k2 = tray_scene.step_outline_with(s, mut shell, text, |st, mut v| draw_tray_panel(st, mut v))
+    assert !(k2 is ui.engine.FrameKind.Idle)
+
+    s.theme = .Dark
+    tray_scene.invalidate()
+    let k3 = tray_scene.step_outline_with(s, mut shell, text, |st, mut v| draw_tray_panel(st, mut v))
+    assert !(k3 is ui.engine.FrameKind.Idle)
+}

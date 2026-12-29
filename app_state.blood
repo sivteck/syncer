@@ -1,6 +1,12 @@
 namespace syncer
 
 @derive(Copy, Eq, Show)
+pub enum WinId {
+    Main
+    TrayPanel
+}
+
+@derive(Copy, Eq, Show)
 pub enum DetailTab {
     Activity
     Changes
@@ -44,6 +50,11 @@ pub struct AppState {
     home: str
     theme: ui.tokens.Theme = .Dark
     desktop_notifications: bool = true
+    run_in_background: bool = true
+    main_window_visible: bool = true
+    tray_panel_open: bool = false
+    tray_anchor: Option<ui.app.Point> = .None
+    tray_checked_ids: Vec<str> = []
     repos: Vec<RepoRuntime> = []
     hosts: Vec<HostState> = []
     selected_id: str = ""
@@ -69,6 +80,17 @@ pub enum Msg {
     PollWorker
     PollTray
     TickToasts
+    MainWindowCloseRequested
+    OpenMainWindow
+    CloseTrayPanel
+    ToggleRunInBackground
+    TrayToggleRepo { id: str }
+    TraySelectAll
+    TraySelectNone
+    PullTraySelected
+    PushTraySelected
+    PullRepoById { id: str }
+    PushRepoById { id: str }
     SelectRepo { id: str }
     MoveSelectedUp
     MoveSelectedDown
@@ -117,11 +139,13 @@ pub enum Msg {
 pub fn AppState.from_config(home: str, move cfg: AppConfig) -> AppState {
     let theme = if cfg.theme == "light" { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
     let repos: Vec<RepoRuntime> = []
+    let tray_checked_ids: Vec<str> = []
     let selected_id = ""
     for rc in move cfg.repos {
         if selected_id.is_empty() {
             selected_id = rc.id.clone()
         }
+        tray_checked_ids.push(rc.id.clone())
         repos.push(RepoRuntime { config: move rc })
     }
     let hosts: Vec<HostState> = []
@@ -132,6 +156,8 @@ pub fn AppState.from_config(home: str, move cfg: AppConfig) -> AppState {
         home: home.clone()
         theme
         desktop_notifications: cfg.desktop_notifications
+        run_in_background: cfg.run_in_background
+        tray_checked_ids
         repos
         hosts
         selected_id
@@ -147,8 +173,63 @@ pub fn AppState.to_config(s: AppState) -> AppConfig {
         version: 1u64
         theme: if s.theme is .Light { "light" } else { "dark" }
         desktop_notifications: s.desktop_notifications
+        run_in_background: s.run_in_background
         repos
     }
+}
+
+pub fn AppState.tray_is_checked(s: AppState, id: str) -> bool {
+    s.tray_checked_ids.contains(id)
+}
+
+pub fn AppState.tray_toggle_repo(mut s: AppState, id: str) {
+    if s.tray_checked_ids.contains(id) {
+        s.tray_checked_ids.retain { item => item != id }
+    } else if s.find_repo_index(id) is .Some(_) {
+        s.tray_checked_ids.push(id.clone())
+    }
+}
+
+pub fn AppState.tray_select_all(mut s: AppState) {
+    s.tray_checked_ids.clear()
+    for r in s.repos {
+        s.tray_checked_ids.push(r.config.id.clone())
+    }
+}
+
+pub fn AppState.tray_select_none(mut s: AppState) {
+    s.tray_checked_ids.clear()
+}
+
+pub fn AppState.tray_checked_count(s: AppState) -> u64 {
+    let n: u64 = 0u64
+    for r in s.repos {
+        if s.tray_checked_ids.contains(r.config.id) {
+            n += 1u64
+        }
+    }
+    n
+}
+
+pub fn AppState.sync_tray_checked_from_repos(mut s: AppState) {
+    let valid_ids: Vec<str> = []
+    for r in s.repos {
+        valid_ids.push(r.config.id.clone())
+    }
+    s.tray_checked_ids.retain { id => valid_ids.contains(id) }
+}
+
+pub fn AppState.tray_panel_size(s: AppState) -> ui.Size {
+    let rows = s.repos.len()
+    let list_h = if rows == 0u64 {
+        66.0
+    } else {
+        let raw = rows.to_f32() * 48.0 + (rows - 1u64).to_f32() * 4.0
+        if raw > 256.0 { 256.0 } else { raw }
+    }
+    // Outer shadow pad (24) + card pad (24) + header (34) + sel bar (24) + list + batch btns (38) + footer (28) + gaps (56)
+    let h = 228.0 + list_h
+    ui.Size { w: 368.0, h }
 }
 
 pub fn AppState.selected_index(s: AppState) -> Option<u64> {

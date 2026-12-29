@@ -146,6 +146,7 @@ pub fn load_config(home: str) -> AppConfig needs { std.sys.Fs } {
                     version: cfg.version
                     theme: cfg.theme
                     desktop_notifications: cfg.desktop_notifications
+                    run_in_background: cfg.run_in_background
                     repos: valid_repos
                 }
             }
@@ -156,6 +157,7 @@ pub fn load_config(home: str) -> AppConfig needs { std.sys.Fs } {
         version: 1u64
         theme: "dark"
         desktop_notifications: true
+        run_in_background: true
         repos: []
     }
 }

@@ -110,8 +110,12 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             let theme_lbl = if s.theme is .Dark { "Light" } else { "Dark" }
             draw_ghost_btn(mut v, "theme_toggle", theme_sym, theme_lbl, p, false, Msg.ToggleTheme)
 
+            let bg_sym = if s.run_in_background { "menubar.rectangle" } else { "xmark.square" }
+            let bg_lbl = if s.run_in_background { "Bg On" } else { "Bg Off" }
+            draw_ghost_btn(mut v, "bg_toggle", bg_sym, bg_lbl, p, false, Msg.ToggleRunInBackground)
+
             let notif_sym = if s.desktop_notifications { "bell.fill" } else { "bell.slash" }
-            let notif_lbl = if s.desktop_notifications { "Alerts On" } else { "Alerts Off" }
+            let notif_lbl = if s.desktop_notifications { "Alerts" } else { "Muted" }
             draw_ghost_btn(mut v, "notif_toggle", notif_sym, notif_lbl, p, false, Msg.ToggleNotifications)
         })
     })

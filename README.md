@@ -3,7 +3,7 @@
 A native macOS app built in [Blood](https://github.com/anomalyco/blood) for manually syncing **Git repositories** and **arbitrary folders (`rsync`)** over SSH between remote Linux machines and your Mac.
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Syncer — Git repository sync view" width="900" />
+  <img src="docs/screenshot.png" alt="Syncer — Dark Mode Git repository sync view" width="900" />
 </p>
 
 ## Quick Install
@@ -30,16 +30,31 @@ cd ~/syncer && git pull && ./scripts/build-app.sh && rm -rf ~/Applications/Synce
 
 ## Highlights
 
-- **SSH ControlMaster Multiplexing** — Connects once per unique remote host (`ControlPersist=10m`), shares the session across all repos and folders on that host, and cleans up all sockets on exit.
+- **Menu Bar Popover & Background Mode** — Click the menu bar icon to open a compact floating sync panel directly over any app or full-screen Space: check or uncheck individual repos and folders (`All` / `None`), trigger **Pull (`N`)** or **Push (`N`)** for just the selected entries, or one-click sync any single row. Closing the main window hides Syncer to the menu bar and keeps it running quietly in the background (toggleable via **Bg On / Off**; `⌘Q` or **Quit** exits completely).
+- **SSH ControlMaster Multiplexing** — Connects once per unique remote host (`ControlPersist=10m`), shares the session across all repos and folders on that host, coalesces concurrent multi-repo auth retries cleanly, and tears down all sockets on exit.
 - **Safe Manual Git Sync**
   - **Pull (Linux → Mac):** Clones missing repos automatically, pauses pulls when local uncommitted edits exist, auto-unshallows shallow clones, and fast-forwards with `git merge --ff-only`.
   - **Push (Mac → Linux):** Validates checked-out branch & commits, initializes missing remote repositories on demand, configures `receive.denyCurrentBranch=updateInstead`, and pushes `HEAD:refs/heads/<branch>`.
 - **Standalone Folder Sync (`rsync` over SSH)** — Sync datasets, model weights, media, or backups right alongside Git repos over the same SSH session, with **Dry-Run Preview** (`--dry-run --itemize-changes`), custom exclude patterns, and opt-in mirror delete (`--delete`).
-- **Native macOS Experience** — Metal-rendered UI with SF Symbols, Dark & Light themes, sidebar drag-and-drop reordering, native folder picker, Reveal in Finder, desktop notifications, Dock badge while syncing, custom macOS Dock icon, and a Menu Bar status icon with quick actions (`Open`, `Pull All`, `Push All`, `Refresh`, `Quit`).
+- **Native macOS Experience** — Metal-rendered UI with SF Symbols, high-contrast **Light & Dark themes**, sidebar drag-and-drop reordering, native folder picker, Reveal in Finder, desktop notifications, Dock badge while syncing, and custom macOS Dock icon.
 - **Hardened Security**
-  - Uses SSH keys / `ssh-agent` first; falls back to an in-app password prompt with optional **macOS Keychain** storage.
+  - Uses SSH keys / `ssh-agent` first; falls back to an in-app password prompt (auto-revealing the main window if triggered from the background) with optional **macOS Keychain** storage.
   - Passwords never enter `argv` or any process environment — `SSH_ASKPASS` reads a one-shot mode-`0600` file (`O_CREAT | O_EXCL | O_NOFOLLOW`) inside a private `0700` runtime directory, verifies UID & permissions, zero-wipes (`memset_s`), and immediately unlinks it.
   - Strict validation on hosts, paths, branch names, and exclude patterns; `--` option terminators on `ssh`, `git`, and `rsync`; `ClearAllForwardings=yes`, `ForwardAgent=no`, `ForwardX11=no`, `PermitLocalCommand=no`, and `StrictHostKeyChecking=accept-new`.
+
+## Screenshots
+
+### Menu Bar Popover (Selective Pull / Push & Background Mode)
+
+<p align="center">
+  <img src="docs/screenshot-tray.png" alt="Syncer — Compact Menu Bar popover with selective Pull/Push checkboxes" width="380" />
+</p>
+
+### High-Contrast Light Mode
+
+<p align="center">
+  <img src="docs/screenshot-light.png" alt="Syncer — High-contrast Light Mode view" width="900" />
+</p>
 
 ### Folder Sync (`rsync`) & Dry-Run Preview
 
@@ -57,6 +72,8 @@ cd ~/syncer && git pull && ./scripts/build-app.sh && rm -rf ~/Applications/Synce
 | `⌘R` | Refresh selected entry status |
 | `⇧⌘R` | Refresh all entries & SSH sessions |
 | `⌘N` | Add repository or folder sync |
+| `⌘W` | Hide main window to menu bar (when Background mode is On) |
+| `⌘Q` | Quit Syncer and close active SSH sessions |
 
 ## Configuration
 
@@ -67,6 +84,7 @@ All entries and preferences are stored locally at `~/.config/syncer/repos.json` 
   "version": 1,
   "theme": "dark",
   "desktop_notifications": true,
+  "run_in_background": true,
   "repos": [
     {
       "id": "api-server",
@@ -120,4 +138,5 @@ Syncer includes a [`pkg/verify`](syncer_verify_tests.blood) verification suite r
 - **Temporal Liveness Proofs** (`IsBusy ~> IsIdle` and `AuthOpen ~> AuthClosed`) under weak and strong fairness.
 - **Live SUT Conformance** driving every reachable edge of the formal model directly through the real `AppState` and `update_app` handlers, including UI password-scrubbing assertions.
 - **Shrinking Property Tests** covering POSIX shell quoting bijection, host/path/branch/exclude injection resistance, macOS `sun_path` socket bounds, `rsync` argument safety, trailing-slash normalization, and list reordering permutations.
+- **Behavior & UI Tests** covering multi-repo `PullAll` SSH auth fan-in, selective taskbar Pull/Push, background-mode hide & auth auto-reveal, and Dark/Light rendering.
 - **Live Integration Tests** exercising real `git`, `rsync` (dry-run, excludes, additive, `--delete`), and `0700`/`0600` POSIX secret file wiping.

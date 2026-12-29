@@ -31,6 +31,7 @@ pub struct AppConfig {
     version: u64 = 1u64
     theme: str = "dark"
     desktop_notifications: bool = true
+    run_in_background: bool = true
     repos: Vec<RepoConfig> = []
 }
 

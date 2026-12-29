@@ -30,15 +30,22 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     })
 }
 
-pub fn declare_shell(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    let spec = ui.app.WindowSpec {
+pub fn draw_window(win: WinId, s: AppState, mut v: ui.View<Msg>) {
+    match win {
+        .Main => draw_app(s, mut v)
+        .TrayPanel => draw_tray_panel(s, mut v)
+    }
+}
+
+pub fn declare_shell(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
+    let main_spec = ui.app.WindowSpec {
         kind: ui.app.WindowKind.Standard {
             initial_size: ui.Size { w: 980.0, h: 660.0 }
             initial_origin: .None
             min: .Some(ui.Size { w: 820.0, h: 520.0 })
             toolbar: ui.app.Toolbar.Unified { sidebar_w: 272.0 }
-            close: ui.app.ClosePolicy.Close
-            visible: true
+            close: ui.app.ClosePolicy.Ask
+            visible: s.main_window_visible
             tabbed: false
         }
         theme: s.theme
@@ -46,7 +53,25 @@ pub fn declare_shell(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
         screen_share_private: false
         capacity: 0u64
     }
-    sh.window_with(ui.app.MAIN, "Syncer", spec)
+    sh.window_with(WinId.Main, "Syncer", main_spec)
+    sh.on_close(Msg.MainWindowCloseRequested)
+
+    let tray_spec = ui.app.WindowSpec {
+        kind: ui.app.WindowKind.OverlayHud {
+            size: s.tray_panel_size()
+            origin: s.tray_anchor
+            ignores_mouse: false
+            level: ui.WindowLevel.Status
+            close: ui.app.ClosePolicy.Hide
+            visible: s.tray_panel_open
+        }
+        theme: s.theme
+        motion: ui.MotionPref.Full
+        screen_share_private: false
+        capacity: 0u64
+    }
+    sh.window_with(WinId.TrayPanel, "Syncer Menu", tray_spec)
+
     sh.on_quit(Msg.QuitCleanup)
 
     if !s.started {
@@ -87,41 +112,105 @@ pub fn update_app(
         }
         .PollTray => {
             match TrayHost.poll_cmd() {
-                .PullAll => {
-                    let count = s.repos.len()
-                    for i in 0u64..count {
-                        if s.repos[i].can_pull() {
-                            queue_pull_index(mut s, i, req_sink)
-                        }
+                .TogglePanel => {
+                    if s.tray_panel_open {
+                        s.tray_panel_open = false
+                        TrayHost.set_panel_open(false)
+                    } else {
+                        let sz = s.tray_panel_size()
+                        s.tray_anchor = TrayHost.compute_anchor(sz.w, sz.h)
+                        s.tray_panel_open = true
+                        TrayHost.set_panel_open(true)
                     }
-                    update_tray_status(s)
                 }
-                .PushAll => {
-                    let count = s.repos.len()
-                    for i in 0u64..count {
-                        if s.repos[i].can_push() {
-                            queue_push_index(mut s, i, req_sink)
-                        }
+                .DismissPanel => {
+                    if s.tray_panel_open {
+                        s.tray_panel_open = false
+                        TrayHost.set_panel_open(false)
                     }
-                    update_tray_status(s)
                 }
-                .RefreshAll => {
-                    queue_refresh_all(mut s, req_sink)
-                    update_tray_status(s)
+                .ShowMain => {
+                    s.tray_panel_open = false
+                    TrayHost.set_panel_open(false)
+                    s.main_window_visible = true
+                    TrayHost.activate_app()
                 }
                 .Quit => {
-                    s.quitting = true
-                    TrayHost.remove()
-                    s.tray_fd = -1i32
-                    let _ = req_sink.try_send(.Shutdown)
-                    let _ = try ui.desktop.set_dock_badge(.None)
-                    cmds.quit()
+                    perform_quit(mut s, mut cmds, req_sink)
                 }
                 .None => ()
             }
         }
         .TickToasts => {
             let _ = s.toasts.tick(250u32)
+        }
+        .MainWindowCloseRequested => {
+            if s.run_in_background {
+                s.main_window_visible = false
+                TrayHost.set_background_mode(true)
+                update_tray_status(s)
+            } else {
+                perform_quit(mut s, mut cmds, req_sink)
+            }
+        }
+        .OpenMainWindow => {
+            s.tray_panel_open = false
+            TrayHost.set_panel_open(false)
+            s.main_window_visible = true
+            TrayHost.activate_app()
+        }
+        .CloseTrayPanel => {
+            if s.tray_panel_open {
+                s.tray_panel_open = false
+                TrayHost.set_panel_open(false)
+            }
+        }
+        .ToggleRunInBackground => {
+            s.run_in_background = !s.run_in_background
+            persist_config_quiet(s)
+            if !s.run_in_background && !s.main_window_visible {
+                s.main_window_visible = true
+                TrayHost.activate_app()
+            }
+        }
+        .TrayToggleRepo { id } => {
+            s.tray_toggle_repo(id)
+        }
+        .TraySelectAll => {
+            s.tray_select_all()
+        }
+        .TraySelectNone => {
+            s.tray_select_none()
+        }
+        .PullTraySelected => {
+            let count = s.repos.len()
+            for i in 0u64..count {
+                if s.tray_is_checked(s.repos[i].config.id) && s.repos[i].can_pull() {
+                    queue_pull_index(mut s, i, req_sink)
+                }
+            }
+            update_tray_status(s)
+        }
+        .PushTraySelected => {
+            let count = s.repos.len()
+            for i in 0u64..count {
+                if s.tray_is_checked(s.repos[i].config.id) && s.repos[i].can_push() {
+                    queue_push_index(mut s, i, req_sink)
+                }
+            }
+            update_tray_status(s)
+        }
+        .PullRepoById { id } => {
+            if s.find_repo_index(id) is .Some(ix) {
+                queue_pull_index(mut s, ix, req_sink)
+                update_tray_status(s)
+            }
+        }
+        .PushRepoById { id } => {
+            if s.find_repo_index(id) is .Some(ix) {
+                queue_push_index(mut s, ix, req_sink)
+                update_tray_status(s)
+            }
         }
         .SelectRepo { id } => {
             s.selected_id = move id
@@ -358,6 +447,7 @@ pub fn update_app(
             let del_id = s.repo_form.editing_id.clone()
             s.repos.retain { r => r.config.id != del_id }
             s.sync_hosts_from_repos()
+            s.sync_tray_checked_from_repos()
             if s.selected_id == del_id {
                 s.selected_id = if !s.repos.is_empty() { s.repos[0u64].config.id.clone() } else { "" }
             }
@@ -418,14 +508,24 @@ pub fn update_app(
             s.auth_dialog = AuthDialog {}
         }
         .QuitCleanup => {
-            s.quitting = true
-            TrayHost.remove()
-            s.tray_fd = -1i32
-            let _ = req_sink.try_send(.Shutdown)
-            let _ = try ui.desktop.set_dock_badge(.None)
-            cmds.quit()
+            perform_quit(mut s, mut cmds, req_sink)
         }
     }
+}
+
+priv fn perform_quit(
+    mut s: AppState,
+    mut cmds: ui.Cmds<Msg>,
+    req_sink: std.sync.Sink<WorkerReq>,
+) needs { ui.desktop.Host, TrayHost } {
+    s.quitting = true
+    s.tray_panel_open = false
+    TrayHost.set_panel_open(false)
+    TrayHost.remove()
+    s.tray_fd = -1i32
+    let _ = req_sink.try_send(.Shutdown)
+    let _ = try ui.desktop.set_dock_badge(.None)
+    cmds.quit()
 }
 
 priv fn queue_refresh_index(mut s: AppState, ix: u64, req_sink: std.sync.Sink<WorkerReq>) {
@@ -553,6 +653,7 @@ priv fn handle_save_repo_form(mut s: AppState, req_sink: std.sync.Sink<WorkerReq
                 delete_extra
             }
             s.repos.push(RepoRuntime { config: move new_cfg })
+            s.tray_checked_ids.push(id.clone())
             s.selected_id = id.clone()
             s.sync_hosts_from_repos()
             s.repo_form.mode = .Closed
@@ -590,7 +691,7 @@ priv fn drain_worker_events(
     req_sink: std.sync.Sink<WorkerReq>,
     res_ch: std.sync.Channel<WorkerEvent>,
     mut tried_keychain_hosts: Vec<str>,
-) needs { ui.desktop.Host, ui.desktop.CredentialHost } {
+) needs { ui.desktop.Host, ui.desktop.CredentialHost, TrayHost } {
     loop {
         let ev = match res_ch.try_recv() {
             .Ok(e) => move e
@@ -717,6 +818,13 @@ priv fn drain_worker_events(
                         retry_action
                         submitting: false
                         error: ""
+                    }
+                    // If Syncer was running hidden in background when a password is needed, reveal the main window immediately!
+                    if !s.main_window_visible {
+                        s.main_window_visible = true
+                        s.tray_panel_open = false
+                        TrayHost.set_panel_open(false)
+                        TrayHost.activate_app()
                     }
                 }
             }

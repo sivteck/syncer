@@ -5,6 +5,7 @@ priv fn make_demo_state() -> syncer.AppState {
         version: 1u64
         theme: "dark"
         desktop_notifications: true
+        run_in_background: true
         repos: [
             syncer.RepoConfig {
                 id: "api-server"
@@ -94,10 +95,13 @@ priv fn make_demo_state() -> syncer.AppState {
     s.repos[2u64].push_log(.Warn, "- del   checkpoints/epoch_09.safetensors")
     s.repos[2u64].push_log(.Ok, "Preview: 5 change(s) (Linux -> Mac)")
 
+    // Demonstrate selective taskbar sync: api-server & ml-datasets checked, web-client (dirty) unchecked
+    s.tray_toggle_repo("web-client")
+
     s
 }
 
-priv fn capture_view(s: syncer.AppState, out_path: str) -> bool needs { ui.WindowHost } {
+priv fn capture_main(s: syncer.AppState, out_path: str) -> bool needs { ui.WindowHost } {
     let mode = ui.SurfaceMode.Headless { scale: .Retina2x, min_w_pt: 820.0, min_h_pt: 520.0 }
     let sh = ui.Window.open(980.0, 640.0, "Syncer", s.theme, mode)
     if !sh.is_open() { return false }
@@ -113,17 +117,44 @@ priv fn capture_view(s: syncer.AppState, out_path: str) -> bool needs { ui.Windo
     sh.screenshot(out_path)
 }
 
+priv fn capture_tray(s: syncer.AppState, out_path: str) -> bool needs { ui.WindowHost } {
+    let sz = s.tray_panel_size()
+    let mode = ui.SurfaceMode.Headless { scale: .Retina2x, min_w_pt: sz.w, min_h_pt: sz.h }
+    let sh = ui.Window.open(sz.w, sz.h, "Syncer Menu", s.theme, mode)
+    if !sh.is_open() { return false }
+    defer sh.close()
+
+    let scene = ui.Scene.new<syncer.Msg>(sz.w, sz.h)
+    let k1 = scene.step_host_with(s, mut sh, |st, mut v| syncer.draw_tray_panel(st, mut v))
+    let _ = sh.present_offscreen(mut scene, k1, false)
+    scene.invalidate()
+    let k2 = scene.step_host_with(s, mut sh, |st, mut v| syncer.draw_tray_panel(st, mut v))
+    let _ = sh.present_offscreen(mut scene, k2, false)
+    sh.screenshot(out_path)
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let _ = try std.sys.Fs.make_dir_all("docs")
         let s = make_demo_state()
-        if !capture_view(s, "docs/screenshot.png") {
+        if !capture_main(s, "docs/screenshot.png") {
             return 1u8
         }
+        if !capture_tray(s, "docs/screenshot-tray.png") {
+            return 2u8
+        }
+
         s.selected_id = "ml-datasets"
         s.active_tab = .Changes
-        if !capture_view(s, "docs/screenshot-rsync.png") {
-            return 1u8
+        if !capture_main(s, "docs/screenshot-rsync.png") {
+            return 3u8
+        }
+
+        s.theme = .Light
+        s.selected_id = "api-server"
+        s.active_tab = .Activity
+        if !capture_main(s, "docs/screenshot-light.png") {
+            return 4u8
         }
         0u8
     }

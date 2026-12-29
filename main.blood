@@ -59,13 +59,14 @@ pub fn main() -> u8 {
                 run_worker(req_ch, res_sink, pid, self_exe, base_env)
             }
 
-            let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+            let runner = ui.app.Runner.open<WinId, Msg>()
+            runner.set_quit_policy(ui.app.QuitPolicy.Explicit)
             defer runner.close()
 
             while runner.next(
                 mut state,
                 |s, mut sh| declare_shell(s, mut sh),
-                |_, s, mut v| draw_app(s, mut v),
+                |win, s, mut v| draw_window(win, s, mut v),
                 |mut s, move msg, mut cmds| {
                     update_app(mut s, move msg, mut cmds, req_sink, res_ch, mut tried_kc)
                 },

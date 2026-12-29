@@ -12,9 +12,23 @@
 #endif
 
 static NSStatusItem *g_status_item = nil;
+static NSMenu *g_context_menu = nil;
 static NSMenuItem *g_status_line_item = nil;
+static id g_global_click_monitor = nil;
+static id g_local_click_monitor = nil;
 static _Atomic uint32_t g_tray_cmd = 0;
+static _Atomic bool g_panel_open = false;
+static float g_anchor_x = 0.0f;
+static float g_anchor_y = 0.0f;
 static int g_wake_pipe[2] = {-1, -1};
+
+enum {
+    TRAY_CMD_NONE = 0u,
+    TRAY_CMD_TOGGLE_PANEL = 1u,
+    TRAY_CMD_DISMISS_PANEL = 2u,
+    TRAY_CMD_SHOW_MAIN = 3u,
+    TRAY_CMD_QUIT = 4u,
+};
 
 static void syncer_tray_signal(uint32_t cmd) {
     atomic_store_explicit(&g_tray_cmd, cmd, memory_order_release);
@@ -39,43 +53,69 @@ static void syncer_tray_signal(uint32_t cmd) {
     });
 }
 
+static void syncer_remove_click_monitors_main(void) {
+    if (g_global_click_monitor != nil) {
+        [NSEvent removeMonitor:g_global_click_monitor];
+        g_global_click_monitor = nil;
+    }
+    if (g_local_click_monitor != nil) {
+        [NSEvent removeMonitor:g_local_click_monitor];
+        g_local_click_monitor = nil;
+    }
+}
+
+static void syncer_install_click_monitors_main(void) {
+    syncer_remove_click_monitors_main();
+    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown;
+    g_global_click_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:mask handler:^(NSEvent * _Nonnull ev) {
+        (void)ev;
+        if (atomic_load_explicit(&g_panel_open, memory_order_acquire)) {
+            syncer_tray_signal(TRAY_CMD_DISMISS_PANEL);
+        }
+    }];
+    g_local_click_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent * _Nullable(NSEvent * _Nonnull ev) {
+        if (atomic_load_explicit(&g_panel_open, memory_order_acquire)) {
+            NSWindow *w = ev.window;
+            NSWindow *btnWin = g_status_item != nil && g_status_item.button != nil ? g_status_item.button.window : nil;
+            BOOL is_tray_btn = (w != nil && btnWin != nil && w == btnWin);
+            BOOL is_overlay = (w != nil && w.level >= NSStatusWindowLevel);
+            if (!is_tray_btn && !is_overlay) {
+                syncer_tray_signal(TRAY_CMD_DISMISS_PANEL);
+            }
+        }
+        return ev;
+    }];
+}
+
 @interface SyncerTrayTarget : NSObject
 @end
 
 @implementation SyncerTrayTarget
 
+- (void)onStatusButtonClick:(id)sender {
+    (void)sender;
+    NSEvent *ev = NSApp != nil ? [NSApp currentEvent] : nil;
+    BOOL is_right = (ev != nil && (ev.type == NSEventTypeRightMouseUp ||
+                                   ev.type == NSEventTypeRightMouseDown ||
+                                   (ev.modifierFlags & NSEventModifierFlagControl) != 0));
+    if (is_right && g_context_menu != nil && g_status_item != nil && g_status_item.button != nil) {
+        if (atomic_load_explicit(&g_panel_open, memory_order_acquire)) {
+            syncer_tray_signal(TRAY_CMD_DISMISS_PANEL);
+        }
+        [NSMenu popUpContextMenu:g_context_menu withEvent:ev forView:g_status_item.button];
+        return;
+    }
+    syncer_tray_signal(TRAY_CMD_TOGGLE_PANEL);
+}
+
 - (void)onShowWindow:(id)sender {
     (void)sender;
-    if (NSApp == nil) return;
-    [NSApp activateIgnoringOtherApps:YES];
-    for (NSWindow *win in [NSApp windows]) {
-        if ([win canBecomeKeyWindow]) {
-            if ([win isMiniaturized]) {
-                [win deminiaturize:nil];
-            }
-            [win makeKeyAndOrderFront:nil];
-        }
-    }
-}
-
-- (void)onPullAll:(id)sender {
-    (void)sender;
-    syncer_tray_signal(1u);
-}
-
-- (void)onPushAll:(id)sender {
-    (void)sender;
-    syncer_tray_signal(2u);
-}
-
-- (void)onRefreshAll:(id)sender {
-    (void)sender;
-    syncer_tray_signal(3u);
+    syncer_tray_signal(TRAY_CMD_SHOW_MAIN);
 }
 
 - (void)onQuit:(id)sender {
     (void)sender;
-    syncer_tray_signal(4u);
+    syncer_tray_signal(TRAY_CMD_QUIT);
 }
 
 @end
@@ -116,52 +156,33 @@ int32_t syncer_tray_install(void) {
             } else {
                 btn.title = @"⇄";
             }
-            btn.toolTip = @"Syncer — SSH Git Sync";
+            btn.toolTip = @"Syncer — SSH Git & Folder Sync";
+            btn.target = g_tray_target;
+            btn.action = @selector(onStatusButtonClick:);
+            [btn sendActionOn:(NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp)];
         }
 
-        NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Syncer"];
-
+        // Right-click fallback menu (left-click toggles the interactive Syncer popover).
+        g_context_menu = [[NSMenu alloc] initWithTitle:@"Syncer"];
         g_status_line_item = [[NSMenuItem alloc] initWithTitle:@"Syncer · Ready"
                                                         action:nil
                                                  keyEquivalent:@""];
         [g_status_line_item setEnabled:NO];
-        [menu addItem:g_status_line_item];
+        [g_context_menu addItem:g_status_line_item];
 
         NSMenuItem *show_item = [[NSMenuItem alloc] initWithTitle:@"Open Syncer"
                                                            action:@selector(onShowWindow:)
                                                     keyEquivalent:@""];
         show_item.target = g_tray_target;
-        [menu addItem:show_item];
+        [g_context_menu addItem:show_item];
 
-        [menu addItem:[NSMenuItem separatorItem]];
-
-        NSMenuItem *pull_item = [[NSMenuItem alloc] initWithTitle:@"Pull All (Linux → Mac)"
-                                                           action:@selector(onPullAll:)
-                                                    keyEquivalent:@""];
-        pull_item.target = g_tray_target;
-        [menu addItem:pull_item];
-
-        NSMenuItem *push_item = [[NSMenuItem alloc] initWithTitle:@"Push All (Mac → Linux)"
-                                                           action:@selector(onPushAll:)
-                                                    keyEquivalent:@""];
-        push_item.target = g_tray_target;
-        [menu addItem:push_item];
-
-        NSMenuItem *refresh_item = [[NSMenuItem alloc] initWithTitle:@"Refresh Status"
-                                                              action:@selector(onRefreshAll:)
-                                                       keyEquivalent:@""];
-        refresh_item.target = g_tray_target;
-        [menu addItem:refresh_item];
-
-        [menu addItem:[NSMenuItem separatorItem]];
+        [g_context_menu addItem:[NSMenuItem separatorItem]];
 
         NSMenuItem *quit_item = [[NSMenuItem alloc] initWithTitle:@"Quit Syncer"
                                                            action:@selector(onQuit:)
                                                     keyEquivalent:@"q"];
         quit_item.target = g_tray_target;
-        [menu addItem:quit_item];
-
-        g_status_item.menu = menu;
+        [g_context_menu addItem:quit_item];
     };
 
     if ([NSThread isMainThread]) {
@@ -178,7 +199,123 @@ uint32_t syncer_tray_poll_cmd(void) {
         uint8_t buf[32];
         while (read(g_wake_pipe[0], buf, sizeof(buf)) > 0) {}
     }
-    return atomic_exchange_explicit(&g_tray_cmd, 0u, memory_order_acq_rel);
+    return atomic_exchange_explicit(&g_tray_cmd, TRAY_CMD_NONE, memory_order_acq_rel);
+}
+
+int32_t syncer_tray_compute_anchor(float panel_w, float panel_h) {
+    __block int32_t ok = 0;
+    void (^calc_block)(void) = ^{
+        if (g_status_item == nil || g_status_item.button == nil || g_status_item.button.window == nil) {
+            return;
+        }
+        NSWindow *btnWin = g_status_item.button.window;
+        NSRect btnFrame = btnWin.frame;
+        NSScreen *scr = btnWin.screen != nil ? btnWin.screen : [NSScreen mainScreen];
+        if (scr == nil) return;
+
+        NSRect vis = scr.visibleFrame;
+        NSRect full = scr.frame;
+
+        // Center panel horizontally under the menu bar icon, clamped to screen visible bounds.
+        CGFloat x = NSMidX(btnFrame) - (CGFloat)panel_w * 0.5;
+        CGFloat min_x = vis.origin.x + 2.0;
+        CGFloat max_x = NSMaxX(vis) - (CGFloat)panel_w - 2.0;
+        if (max_x < min_x) max_x = min_x;
+        if (x < min_x) x = min_x;
+        if (x > max_x) x = max_x;
+
+        // Place directly beneath the menu bar (accounting for 12pt transparent shadow margin).
+        CGFloat top_edge = NSMinY(btnFrame);
+        if (top_edge <= vis.origin.y || top_edge > NSMaxY(full)) {
+            top_edge = NSMaxY(vis);
+        }
+        CGFloat y = top_edge - (CGFloat)panel_h + 6.0;
+        CGFloat min_y = vis.origin.y + 4.0;
+        CGFloat max_y = NSMaxY(full) - (CGFloat)panel_h - 4.0;
+        if (max_y < min_y) max_y = min_y;
+        if (y < min_y) y = min_y;
+        if (y > max_y) y = max_y;
+
+        g_anchor_x = (float)x;
+        g_anchor_y = (float)y;
+        ok = 1;
+    };
+
+    if ([NSThread isMainThread]) {
+        calc_block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), calc_block);
+    }
+    return ok;
+}
+
+float syncer_tray_anchor_x(void) {
+    return g_anchor_x;
+}
+
+float syncer_tray_anchor_y(void) {
+    return g_anchor_y;
+}
+
+void syncer_tray_set_panel_open(int32_t open) {
+    bool is_open = (open != 0);
+    atomic_store_explicit(&g_panel_open, is_open, memory_order_release);
+    void (^update_block)(void) = ^{
+        if (is_open) {
+            syncer_install_click_monitors_main();
+        } else {
+            syncer_remove_click_monitors_main();
+        }
+        if (g_status_item != nil && g_status_item.button != nil) {
+            [g_status_item.button highlight:is_open ? YES : NO];
+        }
+    };
+    if ([NSThread isMainThread]) {
+        update_block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), update_block);
+    }
+}
+
+void syncer_tray_set_background_mode(int32_t bg) {
+    bool hide_dock = (bg != 0);
+    void (^policy_block)(void) = ^{
+        if (NSApp == nil) return;
+        NSApplicationActivationPolicy want = hide_dock
+            ? NSApplicationActivationPolicyAccessory
+            : NSApplicationActivationPolicyRegular;
+        if ([NSApp activationPolicy] != want) {
+            [NSApp setActivationPolicy:want];
+        }
+    };
+    if ([NSThread isMainThread]) {
+        policy_block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), policy_block);
+    }
+}
+
+void syncer_tray_activate_app(void) {
+    void (^act_block)(void) = ^{
+        if (NSApp == nil) return;
+        if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular) {
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        }
+        [NSApp activateIgnoringOtherApps:YES];
+        for (NSWindow *win in [NSApp windows]) {
+            if (win.level == NSNormalWindowLevel && [win canBecomeKeyWindow]) {
+                if ([win isMiniaturized]) {
+                    [win deminiaturize:nil];
+                }
+                [win makeKeyAndOrderFront:nil];
+            }
+        }
+    };
+    if ([NSThread isMainThread]) {
+        act_block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), act_block);
+    }
 }
 
 void syncer_tray_set_status(const uint8_t *ptr, uint64_t len) {
@@ -198,11 +335,14 @@ void syncer_tray_set_status(const uint8_t *ptr, uint64_t len) {
 }
 
 void syncer_tray_remove(void) {
+    atomic_store_explicit(&g_panel_open, false, memory_order_release);
     void (^remove_block)(void) = ^{
+        syncer_remove_click_monitors_main();
         if (g_status_item != nil) {
             [[NSStatusBar systemStatusBar] removeStatusItem:g_status_item];
             g_status_item = nil;
         }
+        g_context_menu = nil;
         g_status_line_item = nil;
         g_tray_target = nil;
     };

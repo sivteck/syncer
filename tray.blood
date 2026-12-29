@@ -8,6 +8,24 @@ pub extern service TraySys {
     fn poll_cmd() -> u32 = "syncer_tray_poll_cmd"
 
     @target(os = "macos")
+    fn compute_anchor(w: f32, h: f32) -> i32 = "syncer_tray_compute_anchor"
+
+    @target(os = "macos")
+    fn anchor_x() -> f32 = "syncer_tray_anchor_x"
+
+    @target(os = "macos")
+    fn anchor_y() -> f32 = "syncer_tray_anchor_y"
+
+    @target(os = "macos")
+    fn set_panel_open(open: i32) = "syncer_tray_set_panel_open"
+
+    @target(os = "macos")
+    fn set_background_mode(bg: i32) = "syncer_tray_set_background_mode"
+
+    @target(os = "macos")
+    fn activate_app() = "syncer_tray_activate_app"
+
+    @target(os = "macos")
     fn set_status(text: [u8]) = "syncer_tray_set_status"
 
     @target(os = "macos")
@@ -17,15 +35,19 @@ pub extern service TraySys {
 @derive(Copy, Eq, Show)
 pub enum TrayCmd {
     None
-    PullAll
-    PushAll
-    RefreshAll
+    TogglePanel
+    DismissPanel
+    ShowMain
     Quit
 }
 
 pub service TrayHost {
     fn install() -> i32
     fn poll_cmd() -> TrayCmd
+    fn compute_anchor(w: f32, h: f32) -> Option<ui.app.Point>
+    fn set_panel_open(open: bool)
+    fn set_background_mode(bg: bool)
+    fn activate_app()
     fn set_status(text: str)
     fn remove()
 }
@@ -38,12 +60,31 @@ pub layer TrayHost.Live: TrayHost needs { TraySys } {
     fn poll_cmd() -> TrayCmd {
         if !(std.os.target() is .MacOs) { return .None }
         match TraySys.poll_cmd() {
-            1u32 => .PullAll
-            2u32 => .PushAll
-            3u32 => .RefreshAll
+            1u32 => .TogglePanel
+            2u32 => .DismissPanel
+            3u32 => .ShowMain
             4u32 => .Quit
             _ => .None
         }
+    }
+    fn compute_anchor(w: f32, h: f32) -> Option<ui.app.Point> {
+        if !(std.os.target() is .MacOs) { return .None }
+        if TraySys.compute_anchor(w, h) != 0i32 {
+            return .Some(ui.app.Point { x: TraySys.anchor_x(), y: TraySys.anchor_y() })
+        }
+        .None
+    }
+    fn set_panel_open(open: bool) {
+        if !(std.os.target() is .MacOs) { return }
+        TraySys.set_panel_open(if open { 1i32 } else { 0i32 })
+    }
+    fn set_background_mode(bg: bool) {
+        if !(std.os.target() is .MacOs) { return }
+        TraySys.set_background_mode(if bg { 1i32 } else { 0i32 })
+    }
+    fn activate_app() {
+        if !(std.os.target() is .MacOs) { return }
+        TraySys.activate_app()
     }
     fn set_status(text: str) {
         if !(std.os.target() is .MacOs) { return }
@@ -59,6 +100,10 @@ pub layer TrayHost.Live: TrayHost needs { TraySys } {
 pub layer TrayHost.Noop: TrayHost {
     fn install() -> i32 { -1i32 }
     fn poll_cmd() -> TrayCmd { .None }
+    fn compute_anchor(_w: f32, _h: f32) -> Option<ui.app.Point> { .None }
+    fn set_panel_open(_open: bool) {}
+    fn set_background_mode(_bg: bool) {}
+    fn activate_app() {}
     fn set_status(_text: str) {}
     fn remove() {}
 }

@@ -1,0 +1,459 @@
+namespace syncer
+
+pub fn draw_tray_panel(s: AppState, mut v: ui.View<Msg>) {
+    let p = palette(s.theme)
+    let none_mods = ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }
+    v.key(.Escape, none_mods, Msg.CloseTrayPanel)
+
+    let outer_st = v.style(ui.Style {
+        pad: ui.Insets.all(12.0)
+    })
+
+    v.col("tray_outer", ui.Box { style: outer_st, w: .Fill, h: .Fill }, |mut v| {
+        let card_st = v.style(ui.Style {
+            bg: .Some(p.card)
+            border_w: 1.0
+            border: .Some(p.border)
+            corners: .Squircle
+            radius: 14.0
+            pad: ui.Insets.all(12.0)
+            shadow_blur: 18.0
+            shadow_dy: 6.0
+            shadow_alpha: if p.is_dark { 0.45 } else { 0.22 }
+        })
+
+        v.col("tray_card", ui.Box { style: card_st, w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+            // 1. Compact Header: Brand + Live SSH Status + Refresh + Open Main
+            v.row("tray_hdr", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, gap: 6.0 }, |mut v| {
+                v.row("tray_brand", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    let mark_st = v.style(ui.Style {
+                        bg: .Some(p.accent_soft)
+                        border_w: 1.0
+                        border: .Some(p.accent.with_alpha(0.30))
+                        corners: .Squircle
+                        radius: 6.5
+                    })
+                    v.row("mark", ui.Box { style: mark_st, w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }, |mut v| {
+                        draw_symbol(mut v, "ico", "arrow.triangle.2.circlepath", 13.0, 11.5, 2u8, p.accent)
+                    })
+
+                    v.col("titles", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }, |mut v| {
+                        let t_st = v.style(ui.Style {
+                            font: ui.Font.sized(13.5, ui.FACE_BOLD)
+                            color: .Some(p.text)
+                            text_trim: .Cap
+                        })
+                        v.text("app", "Syncer", t_st)
+
+                        let connected_hosts: u64 = 0u64
+                        for h in s.hosts {
+                            if h.conn is .Connected { connected_hosts += 1u64 }
+                        }
+                        let sub_txt = if s.any_busy() {
+                            "Syncing..."
+                        } else if connected_hosts > 0u64 {
+                            "SSH active"
+                        } else {
+                            "Ready · on demand"
+                        }
+                        let sub_col = if s.any_busy() {
+                            p.accent
+                        } else if connected_hosts > 0u64 {
+                            p.pull_ink
+                        } else {
+                            p.text_muted
+                        }
+                        let sub_st = v.style(ui.Style {
+                            font: ui.Font.sized(10.5, ui.FACE_MEDIUM)
+                            color: .Some(sub_col)
+                            text_trim: .Cap
+                        })
+                        v.text("sub", sub_txt, sub_st)
+                    })
+                })
+
+                v.row("hdr_acts", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }, |mut v| {
+                    draw_ghost_btn(mut v, "tray_refresh", "arrow.clockwise", "", p, s.any_busy(), Msg.RefreshAll)
+                    draw_toolbar_btn(mut v, "tray_open", "macwindow", "Open", p, false, Msg.OpenMainWindow)
+                })
+            })
+
+            draw_hairline(mut v, "tray_div1", p)
+
+            // 2. Selection Control Bar
+            let checked_n = s.tray_checked_count()
+            let total_n = s.repos.len()
+            v.row("sel_bar", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(2.0, 0.0) }, |mut v| {
+                draw_section_label(mut v, "sel_lbl", "SELECT TO SYNC · $checked_n/$total_n", p)
+                if total_n > 0u64 {
+                    v.row("sel_links", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                        draw_tray_link(mut v, "sel_all", "All", checked_n == total_n, p, Msg.TraySelectAll)
+                        let sep_st = v.style(ui.Style {
+                            font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+                            color: .Some(p.text_muted)
+                            text_trim: .Cap
+                        })
+                        v.text("sep", "·", sep_st)
+                        draw_tray_link(mut v, "sel_none", "None", checked_n == 0u64, p, Msg.TraySelectNone)
+                    })
+                }
+            })
+
+            // 3. Scrollable Checklist of Repositories & Folders
+            v.scroll("tray_list_scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                v.col("tray_list", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                    if s.repos.is_empty() {
+                        let empty_st = v.style(ui.Style {
+                            bg: .Some(p.card_elevated)
+                            border_w: 1.0
+                            border: .Some(p.border_subtle)
+                            corners: .Squircle
+                            radius: 9.0
+                            pad: ui.Insets.xy(12.0, 14.0)
+                        })
+                        v.row("tray_empty", ui.Box { style: empty_st, w: .Fill, h: .Hug, justify: .Center }, |mut v| {
+                            let est = v.style(ui.Style {
+                                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                                color: .Some(p.text_muted)
+                            })
+                            v.text("et", "No repositories configured yet.", est)
+                        })
+                    }
+                    for i in 0u64..s.repos.len() {
+                        let repo = s.repos[i]
+                        let checked = s.tray_is_checked(repo.config.id)
+                        draw_tray_repo_row(mut v, repo, checked, p)
+                    }
+                })
+            })
+
+            // 4. Primary Selective Batch Pull / Push Buttons
+            v.row("tray_batch", ui.Box { h: .Hug, gap: 8.0 }, |mut v| {
+                let busy = s.any_busy()
+                let no_sel = checked_n == 0u64
+                let pull_lbl = if checked_n == total_n && total_n > 0u64 {
+                    "Pull All ($checked_n)"
+                } else {
+                    "Pull ($checked_n)"
+                }
+                let push_lbl = if checked_n == total_n && total_n > 0u64 {
+                    "Push All ($checked_n)"
+                } else {
+                    "Push ($checked_n)"
+                }
+                draw_tray_action_btn(
+                    mut v,
+                    "tray_pull_sel",
+                    "arrow.down.circle.fill",
+                    pull_lbl,
+                    p.pull_top,
+                    p.pull_bot,
+                    p.pull_hover,
+                    p.pull_pressed,
+                    p,
+                    busy || no_sel,
+                    Msg.PullTraySelected,
+                )
+                draw_tray_action_btn(
+                    mut v,
+                    "tray_push_sel",
+                    "arrow.up.circle.fill",
+                    push_lbl,
+                    p.push_top,
+                    p.push_bot,
+                    p.push_hover,
+                    p.push_pressed,
+                    p,
+                    busy || no_sel,
+                    Msg.PushTraySelected,
+                )
+            })
+
+            draw_hairline(mut v, "tray_div2", p)
+
+            // 5. Compact Footer: Background Mode + Theme + Quit
+            v.row("tray_footer", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, gap: 4.0 }, |mut v| {
+                let bg_sym = if s.run_in_background { "checkmark.circle.fill" } else { "circle" }
+                let bg_lbl = if s.run_in_background { "Background" } else { "Quit on Close" }
+                draw_tray_bg_pill(mut v, "tray_bg", bg_sym, bg_lbl, s.run_in_background, p, Msg.ToggleRunInBackground)
+
+                v.row("tray_foot_right", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
+                    let theme_sym = if s.theme is .Dark { "sun.max" } else { "moon" }
+                    draw_ghost_btn(mut v, "tray_theme", theme_sym, "", p, false, Msg.ToggleTheme)
+                    draw_ghost_btn(mut v, "tray_quit", "power", "Quit", p, false, Msg.QuitCleanup)
+                })
+            })
+        })
+    })
+}
+
+priv fn draw_tray_link(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    dimmed: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        hover_bg: if dimmed { .None } else { .Some(p.row_hover) }
+        corners: .Squircle
+        radius: 5.0
+        pad: ui.Insets.xy(5.0, 2.0)
+        opacity: if dimmed { 0.45 } else { 1.0 }
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }, |mut v| {
+        if !dimmed {
+            v.on_click(move msg)
+        } else {
+            let _ = move msg
+        }
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+            color: .Some(if dimmed { p.text_muted } else { p.accent })
+            text_trim: .Cap
+        })
+        v.text("lbl", label, tst)
+    })
+}
+
+priv fn draw_tray_repo_row(
+    mut v: ui.View<Msg>,
+    repo: RepoRuntime,
+    checked: bool,
+    p: Palette,
+) {
+    let row_st = if checked {
+        v.style(ui.Style {
+            bg: .Some(p.card_elevated)
+            hover_bg: .Some(p.row_hover)
+            border_w: 1.0
+            border: .Some(p.border)
+            corners: .Squircle
+            radius: 9.0
+            pad: ui.Insets.xy(9.0, 7.0)
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(p.card)
+            hover_bg: .Some(p.row_hover)
+            border_w: 1.0
+            border: .Some(p.border_subtle)
+            corners: .Squircle
+            radius: 9.0
+            pad: ui.Insets.xy(9.0, 7.0)
+            opacity: 0.72
+        })
+    }
+
+    let rid = repo.config.id.clone()
+    v.row("tr_${rid}", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 48.0 }, gap: 8.0, align: .Center }, |mut v| {
+        // Left clickable area: toggles selection checkbox
+        v.row("chk_hit", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }, |mut v| {
+            v.on_click(Msg.TrayToggleRepo { id: rid.clone() })
+
+            let chk_sym = if checked { "checkmark.square.fill" } else { "square" }
+            let chk_col = if checked { p.accent } else { p.text_muted }
+            draw_symbol(mut v, "chk", chk_sym, 16.0, 14.5, 1u8, chk_col)
+
+            v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                v.row("top", ui.Box { h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                    let nst = v.style(ui.Style {
+                        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+                        color: .Some(p.text)
+                        text_trim: .Cap
+                    })
+                    v.text("n", ui.tokens.fit(repo.config.name, 16u64, .Right), nst)
+
+                    if repo.config.is_rsync() {
+                        draw_rsync_chip(mut v, "rs", p, true)
+                    } else if repo.status.cloned {
+                        let br = if repo.status.branch.is_empty() { "detached" } else { repo.status.branch.clone() }
+                        draw_branch_chip(mut v, "br", ui.tokens.fit(br, 10u64, .Right), p, true)
+                    }
+                })
+
+                let sub_txt = if repo.is_busy() {
+                    repo.op_detail.clone()
+                } else if !repo.status.last_error.is_empty() {
+                    repo.status.last_error.clone()
+                } else if !repo.config.is_rsync() && repo.status.dirty_count > 0u64 {
+                    "${repo.status.dirty_count} uncommitted edit(s)"
+                } else if !repo.status.last_summary.is_empty() {
+                    repo.status.last_summary.clone()
+                } else if repo.config.is_rsync() {
+                    if repo.config.delete_extra { "Folder · Mirror" } else { "Folder · Additive" }
+                } else if repo.status.cloned {
+                    "Clean"
+                } else {
+                    "Not cloned yet"
+                }
+                let sub_col = if repo.is_busy() {
+                    p.accent
+                } else if !repo.status.last_error.is_empty() {
+                    p.danger_ink
+                } else if !repo.config.is_rsync() && repo.status.dirty_count > 0u64 {
+                    p.warn_ink
+                } else {
+                    p.text_muted
+                }
+                let sst = v.style(ui.Style {
+                    font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+                    color: .Some(sub_col)
+                    text_trim: .Cap
+                })
+                v.text("sub", ui.tokens.fit(sub_txt, 24u64, .Right), sst)
+            })
+        })
+
+        // Right quick actions: per-repo 1-click Pull / Push or live Spinner
+        if repo.is_busy() {
+            ui.kit.spinner(mut v, "sp", 13.0, p.accent)
+        } else {
+            v.row("quick", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }, |mut v| {
+                draw_tray_icon_btn(
+                    mut v,
+                    "q_pull",
+                    "arrow.down",
+                    p.pull_ink,
+                    p.pull_soft,
+                    p,
+                    !repo.can_pull(),
+                    Msg.PullRepoById { id: rid.clone() },
+                )
+                draw_tray_icon_btn(
+                    mut v,
+                    "q_push",
+                    "arrow.up",
+                    p.push_ink,
+                    p.push_soft,
+                    p,
+                    !repo.can_push(),
+                    Msg.PushRepoById { id: rid },
+                )
+            })
+        }
+    })
+}
+
+priv fn draw_tray_icon_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    ink: ui.Color,
+    hover_bg: ui.Color,
+    p: Palette,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let st = if disabled {
+        v.style(ui.Style {
+            bg: .Some(p.card)
+            border_w: 1.0
+            border: .Some(p.border_subtle)
+            corners: .Squircle
+            radius: 6.0
+            opacity: 0.35
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(p.card)
+            hover_bg: .Some(hover_bg)
+            pressed_bg: .Some(p.row_pressed)
+            border_w: 1.0
+            border: .Some(p.border)
+            corners: .Squircle
+            radius: 6.0
+        })
+    }
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center }, |mut v| {
+        if !disabled {
+            v.on_click(move msg)
+        } else {
+            let _ = move msg
+        }
+        draw_symbol(mut v, "ico", symbol, 12.0, 10.5, 2u8, ink)
+    })
+}
+
+priv fn draw_tray_action_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    label: str,
+    grad_top: ui.Color,
+    grad_bot: ui.Color,
+    hover_bg: ui.Color,
+    pressed_bg: ui.Color,
+    p: Palette,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let st = if disabled {
+        v.style(ui.Style {
+            bg: .Some(grad_bot)
+            corners: .Squircle
+            radius: 9.0
+            pad: ui.Insets.xy(10.0, 0.0)
+            opacity: 0.36
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(grad_top)
+            hover_bg: .Some(hover_bg)
+            pressed_bg: .Some(pressed_bg)
+            gradient: .Some(ui.Gradient { from: grad_top, to: grad_bot, vertical: true, rim_alpha: 0.22 })
+            corners: .Squircle
+            radius: 9.0
+            pad: ui.Insets.xy(10.0, 0.0)
+            shadow_blur: 8.0
+            shadow_dy: 2.0
+            shadow_alpha: p.shadow_alpha
+        })
+    }
+
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 36.0 }, gap: 6.0, align: .Center, justify: .Center }, |mut v| {
+        if !disabled {
+            v.on_click(move msg)
+        } else {
+            let _ = move msg
+        }
+        draw_symbol(mut v, "ico", symbol, 14.0, 12.5, 2u8, p.on_solid)
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+            color: .Some(p.on_solid)
+            text_trim: .Cap
+        })
+        v.text("lbl", label, tst)
+    })
+}
+
+priv fn draw_tray_bg_pill(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    label: str,
+    enabled: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if enabled { p.pull_soft } else { p.card_elevated })
+        hover_bg: .Some(p.row_hover)
+        border_w: 1.0
+        border: .Some(if enabled { p.pull_ink.with_alpha(0.28) } else { p.border })
+        corners: .Capsule
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    let ink = if enabled { p.pull_ink } else { p.text_secondary }
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+        v.on_click(move msg)
+        draw_symbol(mut v, "ico", symbol, 12.0, 10.5, 2u8, ink)
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+            color: .Some(ink)
+            text_trim: .Cap
+        })
+        v.text("lbl", label, tst)
+    })
+}
