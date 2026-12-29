@@ -1,43 +1,101 @@
 # Syncer
 
-A native macOS app built in [Blood](https://github.com/anomalyco/blood) for manually syncing Git repositories over SSH between a remote Linux machine and your Mac.
+A native macOS app built in [Blood](https://github.com/anomalyco/blood) for manually syncing **Git repositories** and **arbitrary folders (`rsync`)** over SSH between remote Linux machines and your Mac.
 
-## Features
+<p align="center">
+  <img src="docs/screenshot.png" alt="Syncer — Git repository sync view" width="900" />
+</p>
 
-- **SSH ControlMaster Multiplexing** — Connects once per remote host (`ControlPersist=10m`), shares the session across all repos on that host, and cleans up sockets on quit.
-- **Safe Manual Pull (Linux → Mac)** — Clones missing repos automatically, pauses pulls when local uncommitted edits exist, auto-unshallows shallow clones, and fast-forwards with `git merge --ff-only`.
-- **Safe Manual Push (Mac → Linux)** — Initializes missing remote repositories on demand, sets `receive.denyCurrentBranch updateInstead`, and pushes the checked-out branch.
-- **Standalone Folder Sync (`rsync` over SSH)** — Sync arbitrary directories (datasets, model weights, backups, media) right alongside Git repos over the same SSH ControlMaster session, with **Dry-Run Preview** (`--dry-run --itemize-changes`), exclude patterns, and optional mirror delete (`--delete`).
-- **SSH Auth + macOS Keychain** — Uses SSH keys / `ssh-agent` first; falls back to an in-app password prompt via `SSH_ASKPASS` with optional macOS Keychain storage.
-- **Native macOS Integration** — Dark & Light themes, SF Symbols, native folder picker, Reveal in Finder, desktop notifications, Dock badge while syncing, custom Dock icon, and a Menu Bar status icon with quick actions.
-- **Local Configuration** — Repositories and preferences are stored locally in `~/.config/syncer/repos.json` (no personal hosts or paths in source).
+## Highlights
+
+- **SSH ControlMaster Multiplexing** — Connects once per unique remote host (`ControlPersist=10m`), shares the session across all repos and folders on that host, and cleans up all sockets on exit.
+- **Safe Manual Git Sync**
+  - **Pull (Linux → Mac):** Clones missing repos automatically, pauses pulls when local uncommitted edits exist, auto-unshallows shallow clones, and fast-forwards with `git merge --ff-only`.
+  - **Push (Mac → Linux):** Validates checked-out branch & commits, initializes missing remote repositories on demand, configures `receive.denyCurrentBranch=updateInstead`, and pushes `HEAD:refs/heads/<branch>`.
+- **Standalone Folder Sync (`rsync` over SSH)** — Sync datasets, model weights, media, or backups right alongside Git repos over the same SSH session, with **Dry-Run Preview** (`--dry-run --itemize-changes`), custom exclude patterns, and opt-in mirror delete (`--delete`).
+- **Native macOS Experience** — Metal-rendered UI with SF Symbols, Dark & Light themes, sidebar drag-and-drop reordering, native folder picker, Reveal in Finder, desktop notifications, Dock badge while syncing, custom macOS Dock icon, and a Menu Bar status icon with quick actions (`Open`, `Pull All`, `Push All`, `Refresh`, `Quit`).
+- **Hardened Security**
+  - Uses SSH keys / `ssh-agent` first; falls back to an in-app password prompt with optional **macOS Keychain** storage.
+  - Passwords never enter `argv` or any process environment — `SSH_ASKPASS` reads a one-shot mode-`0600` file (`O_CREAT | O_EXCL | O_NOFOLLOW`) inside a private `0700` runtime directory, verifies UID & permissions, zero-wipes (`memset_s`), and immediately unlinks it.
+  - Strict validation on hosts, paths, branch names, and exclude patterns; `--` option terminators on `ssh`, `git`, and `rsync`; `ClearAllForwardings=yes`, `ForwardAgent=no`, `ForwardX11=no`, `PermitLocalCommand=no`, and `StrictHostKeyChecking=accept-new`.
+
+### Folder Sync (`rsync`) & Dry-Run Preview
+
+<p align="center">
+  <img src="docs/screenshot-rsync.png" alt="Syncer — Standalone Folder Sync (rsync) with Dry-Run Preview" width="900" />
+</p>
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 |---|---|
-| `⌘↓` | Pull selected repository (Linux → Mac) |
-| `⌘↑` | Push selected repository (Mac → Linux) |
-| `⌘R` | Refresh selected repository status |
-| `⇧⌘R` | Refresh all repositories |
-| `⌘N` | Add repository |
-| `⌥⌘↑` / `⌥⌘↓` | Move selected repository up / down (or drag rows in the sidebar) |
+| `⌘↓` | Pull selected repository or folder (Linux → Mac) |
+| `⌘↑` | Push selected repository or folder (Mac → Linux) |
+| `⌥⌘↑` / `⌥⌘↓` | Move selected entry up / down (or drag rows in the sidebar) |
+| `⌘R` | Refresh selected entry status |
+| `⇧⌘R` | Refresh all entries & SSH sessions |
+| `⌘N` | Add repository or folder sync |
+
+## Configuration
+
+All entries and preferences are stored locally at `~/.config/syncer/repos.json` (private `0700` directory, no hardcoded hosts or personal paths in source):
+
+```json
+{
+  "version": 1,
+  "theme": "dark",
+  "desktop_notifications": true,
+  "repos": [
+    {
+      "id": "api-server",
+      "name": "api-server",
+      "remote_host": "dev@linux-box.lan",
+      "remote_repo": "/home/dev/api-server",
+      "local_repo": "/Users/dev/api-server",
+      "kind": "git"
+    },
+    {
+      "id": "ml-datasets",
+      "name": "ml-datasets",
+      "remote_host": "dev@linux-box.lan",
+      "remote_repo": "/home/dev/ml-datasets",
+      "local_repo": "/Users/dev/ml-datasets",
+      "kind": "rsync",
+      "excludes": [".DS_Store", "*.tmp"],
+      "delete_extra": true
+    }
+  ]
+}
+```
 
 ## Requirements
 
 - macOS 15+ (Apple Silicon `arm64`)
 - [Blood](https://github.com/anomalyco/blood) (`v0.0.26`)
-- `git` and `ssh` (OpenSSH 8.4+)
+- `git`, `ssh` (OpenSSH 8.4+), and `rsync`
 
-## Build & Run
+## Build, Verify & Run
 
 ```bash
-# Typecheck, test, and lint
+# Typecheck, run all tests + model checker + property tests, and lint
 blood check && blood test && blood lint
 
-# Build native binary and package Syncer.app
+# Build native arm64 binary and package Syncer.app (with AppIcon.icns)
 ./scripts/build-app.sh
 
 # Launch
 open Syncer.app
+
+# Regenerate README screenshots offscreen at 2x Retina
+blood run syncer.tools.main
 ```
+
+## Verification
+
+Syncer includes a [`pkg/verify`](syncer_verify_tests.blood) verification suite run by `blood test`:
+
+- **Exhaustive BFS Model Checker** proving 5 safety invariants and deadlock freedom across all reachable repo/SSH/auth states.
+- **Temporal Liveness Proofs** (`IsBusy ~> IsIdle` and `AuthOpen ~> AuthClosed`) under weak and strong fairness.
+- **Live SUT Conformance** driving every reachable edge of the formal model directly through the real `AppState` and `update_app` handlers, including UI password-scrubbing assertions.
+- **Shrinking Property Tests** covering POSIX shell quoting bijection, host/path/branch/exclude injection resistance, macOS `sun_path` socket bounds, `rsync` argument safety, trailing-slash normalization, and list reordering permutations.
+- **Live Integration Tests** exercising real `git`, `rsync` (dry-run, excludes, additive, `--delete`), and `0700`/`0600` POSIX secret file wiping.

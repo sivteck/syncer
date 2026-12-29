@@ -1,0 +1,130 @@
+namespace syncer.tools
+
+priv fn make_demo_state() -> syncer.AppState {
+    let cfg = syncer.AppConfig {
+        version: 1u64
+        theme: "dark"
+        desktop_notifications: true
+        repos: [
+            syncer.RepoConfig {
+                id: "api-server"
+                name: "api-server"
+                remote_host: "dev@linux-box.lan"
+                remote_repo: "/home/dev/api-server"
+                local_repo: "/Users/dev/api-server"
+                kind: "git"
+            }
+            syncer.RepoConfig {
+                id: "web-client"
+                name: "web-client"
+                remote_host: "dev@linux-box.lan"
+                remote_repo: "/home/dev/web-client"
+                local_repo: "/Users/dev/web-client"
+                kind: "git"
+            }
+            syncer.RepoConfig {
+                id: "ml-datasets"
+                name: "ml-datasets"
+                remote_host: "dev@linux-box.lan"
+                remote_repo: "/home/dev/ml-datasets"
+                local_repo: "/Users/dev/ml-datasets"
+                kind: "rsync"
+                excludes: [".DS_Store", "*.tmp"]
+                delete_extra: true
+            }
+        ]
+    }
+
+    let s = syncer.AppState.from_config("/Users/dev", move cfg)
+    s.started = true
+    s.set_host_state("dev@linux-box.lan", .Connected, "Connected (10m ControlPersist)")
+
+    s.repos[0u64].status = syncer.RepoStatus {
+        checked: true
+        cloned: true
+        branch: "main"
+        detached: false
+        has_commits: true
+        head_short: "7c4e91a Add streaming batch endpoint and health checks"
+        dirty_count: 0u64
+        recent_commits: [
+            "7c4e91a Add streaming batch endpoint and health checks"
+            "3b90f12 Tighten SSH timeout and retry backoff"
+            "a01d4c8 Initial server scaffolding"
+        ]
+        last_summary: "Pulled api-server (main)"
+    }
+    s.repos[0u64].push_log(.Info, "Connecting to dev@linux-box.lan...")
+    s.repos[0u64].push_log(.Step, "==> Pulling api-server (Linux -> Mac)")
+    s.repos[0u64].push_log(.Info, "From ssh://dev@linux-box.lan/home/dev/api-server")
+    s.repos[0u64].push_log(.Info, " * branch            main       -> FETCH_HEAD")
+    s.repos[0u64].push_log(.Info, "Updating 3b90f12..7c4e91a  (Fast-forward)")
+    s.repos[0u64].push_log(.Ok, "HEAD: 7c4e91a Add streaming batch endpoint and health checks")
+
+    s.repos[1u64].status = syncer.RepoStatus {
+        checked: true
+        cloned: true
+        branch: "feat/ui"
+        detached: false
+        has_commits: true
+        head_short: "e19a20b Refine dashboard chart layout"
+        dirty_count: 2u64
+        dirty_files: [" M src/components/Header.tsx", "?? src/hooks/useSync.ts"]
+        recent_commits: ["e19a20b Refine dashboard chart layout"]
+    }
+
+    s.repos[2u64].status = syncer.RepoStatus {
+        checked: true
+        cloned: true
+        local_file_count: 18u64
+        head_short: "18 items locally"
+        preview_label: "Pull preview (Linux → Mac)"
+        preview_items: [
+            "+ add   checkpoints/epoch_12.safetensors"
+            "~ upd   manifests/train_split.json"
+            "+ dir   eval/v3/"
+            "+ add   eval/v3/metrics.parquet"
+            "- del   checkpoints/epoch_09.safetensors"
+        ]
+        last_summary: "Preview: 5 change(s) (Linux -> Mac)"
+    }
+    s.repos[2u64].push_log(.Step, "==> Previewing rsync ml-datasets (Linux -> Mac)")
+    s.repos[2u64].push_log(.Info, "+ add   checkpoints/epoch_12.safetensors")
+    s.repos[2u64].push_log(.Info, "~ upd   manifests/train_split.json")
+    s.repos[2u64].push_log(.Warn, "- del   checkpoints/epoch_09.safetensors")
+    s.repos[2u64].push_log(.Ok, "Preview: 5 change(s) (Linux -> Mac)")
+
+    s
+}
+
+priv fn capture_view(s: syncer.AppState, out_path: str) -> bool needs { ui.WindowHost } {
+    let mode = ui.SurfaceMode.Headless { scale: .Retina2x, min_w_pt: 820.0, min_h_pt: 520.0 }
+    let sh = ui.Window.open(980.0, 640.0, "Syncer", s.theme, mode)
+    if !sh.is_open() { return false }
+    defer sh.close()
+
+    let scene = ui.Scene.new<syncer.Msg>(980.0, 640.0)
+    // Two frames warm font & icon caches so SF Symbols and text render crisply.
+    let k1 = scene.step_host_with(s, mut sh, |st, mut v| syncer.draw_app(st, mut v))
+    let _ = sh.present_offscreen(mut scene, k1, false)
+    scene.invalidate()
+    let k2 = scene.step_host_with(s, mut sh, |st, mut v| syncer.draw_app(st, mut v))
+    let _ = sh.present_offscreen(mut scene, k2, false)
+    sh.screenshot(out_path)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let _ = try std.sys.Fs.make_dir_all("docs")
+        let s = make_demo_state()
+        if !capture_view(s, "docs/screenshot.png") {
+            return 1u8
+        }
+        s.selected_id = "ml-datasets"
+        s.active_tab = .Changes
+        if !capture_view(s, "docs/screenshot-rsync.png") {
+            return 1u8
+        }
+        0u8
+    }
+}
