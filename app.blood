@@ -175,12 +175,15 @@ pub fn update_app(
         }
         .TrayToggleRepo { id } => {
             s.tray_toggle_repo(id)
+            persist_config_quiet(s)
         }
         .TraySelectAll => {
             s.tray_select_all()
+            persist_config_quiet(s)
         }
         .TraySelectNone => {
             s.tray_select_none()
+            persist_config_quiet(s)
         }
         .PullTraySelected => {
             let count = s.repos.len()

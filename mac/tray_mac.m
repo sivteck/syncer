@@ -64,22 +64,37 @@ static void syncer_remove_click_monitors_main(void) {
     }
 }
 
+static BOOL syncer_point_inside_tray_or_panel(NSPoint screenPt) {
+    if (g_status_item != nil && g_status_item.button != nil && g_status_item.button.window != nil) {
+        NSRect btnFrame = g_status_item.button.window.frame;
+        if (NSPointInRect(screenPt, btnFrame)) {
+            return YES;
+        }
+    }
+    if (NSApp != nil) {
+        for (NSWindow *win in [NSApp windows]) {
+            if (win.isVisible && win.level >= NSStatusWindowLevel && NSPointInRect(screenPt, win.frame)) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 static void syncer_install_click_monitors_main(void) {
     syncer_remove_click_monitors_main();
     NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown;
     g_global_click_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:mask handler:^(NSEvent * _Nonnull ev) {
         (void)ev;
         if (atomic_load_explicit(&g_panel_open, memory_order_acquire)) {
-            syncer_tray_signal(TRAY_CMD_DISMISS_PANEL);
+            if (!syncer_point_inside_tray_or_panel([NSEvent mouseLocation])) {
+                syncer_tray_signal(TRAY_CMD_DISMISS_PANEL);
+            }
         }
     }];
     g_local_click_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent * _Nullable(NSEvent * _Nonnull ev) {
         if (atomic_load_explicit(&g_panel_open, memory_order_acquire)) {
-            NSWindow *w = ev.window;
-            NSWindow *btnWin = g_status_item != nil && g_status_item.button != nil ? g_status_item.button.window : nil;
-            BOOL is_tray_btn = (w != nil && btnWin != nil && w == btnWin);
-            BOOL is_overlay = (w != nil && w.level >= NSStatusWindowLevel);
-            if (!is_tray_btn && !is_overlay) {
+            if (!syncer_point_inside_tray_or_panel([NSEvent mouseLocation])) {
                 syncer_tray_signal(TRAY_CMD_DISMISS_PANEL);
             }
         }
@@ -159,7 +174,7 @@ int32_t syncer_tray_install(void) {
             btn.toolTip = @"Syncer — SSH Git & Folder Sync";
             btn.target = g_tray_target;
             btn.action = @selector(onStatusButtonClick:);
-            [btn sendActionOn:(NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp)];
+            [btn sendActionOn:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseUp)];
         }
 
         // Right-click fallback menu (left-click toggles the interactive Syncer popover).

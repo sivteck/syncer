@@ -32,6 +32,7 @@ pub struct AppConfig {
     theme: str = "dark"
     desktop_notifications: bool = true
     run_in_background: bool = true
+    tray_unchecked_ids: Vec<str> = []
     repos: Vec<RepoConfig> = []
 }
 

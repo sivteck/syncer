@@ -1,0 +1,710 @@
+namespace syncer
+
+pub const SYNCER_VERSION: str = "0.1.0"
+pub const MCP_URI_ENTRIES: str = "syncer://entries"
+pub const MCP_URI_STATUS_PREFIX: str = "syncer://entries/"
+pub const MCP_URI_STATUS_SUFFIX: str = "/status"
+
+@derive(Copy, Eq)
+pub struct McpServerOpts {
+    read_only: bool = false
+}
+
+pub struct McpServerState {
+    home: str
+    pid: u32
+    self_exe: str
+    base_env: Vec<str>
+    opts: McpServerOpts
+    active_hosts: Vec<str> = []
+    askpass_seq: u64 = 1u64
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+struct EmptyArgs {}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct IdArgs {
+    id: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct PreviewArgs {
+    id: str
+    direction: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct CheckSshArgs {
+    host: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct SyncBatchArgs {
+    ids: Option<Vec<str>> = .None
+    confirm_delete: bool = false
+}
+
+@derive(std.Json)
+pub struct McpEntrySummary {
+    id: str
+    name: str
+    kind: str
+    remote_host: str
+    remote_repo: str
+    local_repo: str
+    cloned: bool
+    branch: str
+    head_short: str
+    dirty_count: u64
+    local_file_count: u64
+    can_pull: bool
+    can_push: bool
+    delete_extra: bool
+    excludes: Vec<str>
+    tray_checked: bool
+}
+
+@derive(std.Json)
+pub struct McpListEntriesResult {
+    entries: Vec<McpEntrySummary>
+    count: u64
+    read_only_mode: bool
+}
+
+@derive(std.Json)
+pub struct McpEntryDetail {
+    id: str
+    name: str
+    kind: str
+    remote_host: str
+    remote_repo: str
+    local_repo: str
+    cloned: bool
+    branch: str
+    detached: bool
+    is_shallow: bool
+    has_commits: bool
+    head_short: str
+    dirty_count: u64
+    dirty_files: Vec<str>
+    recent_commits: Vec<str>
+    local_file_count: u64
+    can_pull: bool
+    can_push: bool
+    delete_extra: bool
+    excludes: Vec<str>
+    tray_checked: bool
+}
+
+@derive(std.Json)
+pub struct McpHostCheck {
+    host: str
+    state: str
+    detail: str
+}
+
+@derive(std.Json)
+pub struct McpCheckSshResult {
+    hosts: Vec<McpHostCheck>
+}
+
+@derive(std.Json)
+pub struct McpSyncItemResult {
+    id: str
+    name: str
+    kind: str
+    direction: str
+    ok: bool
+    warn_only: bool
+    auth_required: bool
+    needs_delete_confirmation: bool
+    summary: str
+    error: str
+    head_short: str
+    dirty_count: u64
+    preview_items: Vec<str>
+    logs: Vec<str>
+}
+
+@derive(std.Json)
+pub struct McpSyncBatchResult {
+    direction: str
+    ok: bool
+    results: Vec<McpSyncItemResult>
+}
+
+priv fn make_tool_result<T: std.Json>(value: T, is_err: bool) -> mcp.Tool.Result {
+    match (try mcp.Tool.Result.structured<T>(value)) {
+        .Ok(res) => {
+            if is_err {
+                mcp.Tool.Result {
+                    content: res.content
+                    structured: res.structured
+                    status: .Error
+                }
+            } else {
+                res
+            }
+        }
+        .Err(e) => mcp.Tool.Result.error("Failed to encode MCP response: ${e.message}")
+    }
+}
+
+pub fn build_mcp_catalog(opts: McpServerOpts) -> mcp.Catalog fails { mcp.Error } {
+    let empty_schema = mcp.Schema.empty_object()
+    let id_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"id":{"type":"string","description":"Configured entry ID from Syncer (use list_entries to discover IDs)."}},"required":["id"],"additionalProperties":false}"#,
+    )?
+    let preview_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"id":{"type":"string","description":"Configured entry ID from Syncer."},"direction":{"type":"string","enum":["pull","push"],"description":"Direction to preview: 'pull' (Linux -> Mac) or 'push' (Mac -> Linux)."}},"required":["id","direction"],"additionalProperties":false}"#,
+    )?
+    let check_ssh_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"host":{"type":"string","description":"Optional configured SSH host (user@hostname) from Syncer. Omit to check all configured hosts."}},"additionalProperties":false}"#,
+    )?
+    let sync_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"description":"Optional list of configured entry IDs to sync. Omit to sync all configured entries."},"confirm_delete":{"type":"boolean","default":false,"description":"Required (true) to execute rsync mirror entries that have delete_extra enabled. When false, returns a dry-run preview instead of deleting."}},"additionalProperties":false}"#,
+    )?
+
+    let ro_local = mcp.Tool.Annotations {
+        read_only_hint: .Some(true)
+        destructive_hint: .Some(false)
+        idempotent_hint: .Some(true)
+        open_world_hint: .Some(false)
+    }
+    let ro_net = mcp.Tool.Annotations {
+        read_only_hint: .Some(true)
+        destructive_hint: .Some(false)
+        idempotent_hint: .Some(true)
+        open_world_hint: .Some(true)
+    }
+    let mut_sync = mcp.Tool.Annotations {
+        read_only_hint: .Some(false)
+        destructive_hint: .Some(true)
+        idempotent_hint: .Some(false)
+        open_world_hint: .Some(true)
+    }
+
+    let tools: Vec<mcp.Tool> = [
+        mcp.Tool.new(
+            "list_entries",
+            "List all configured Git repositories and rsync folders in Syncer with their current local status.",
+            move empty_schema,
+        ).with_title("List Syncer Entries").with_annotations(ro_local.clone()),
+        mcp.Tool.new(
+            "get_status",
+            "Inspect detailed local Git or folder status for a single configured Syncer entry by ID.",
+            move id_schema,
+        ).with_title("Get Entry Status").with_annotations(move ro_local),
+        mcp.Tool.new(
+            "preview_sync",
+            "Run a non-destructive dry-run preview (rsync --dry-run --itemize-changes or Git ls-remote comparison) for a configured entry.",
+            move preview_schema,
+        ).with_title("Preview Sync").with_annotations(ro_net.clone()),
+        mcp.Tool.new(
+            "check_ssh",
+            "Check SSH ControlMaster / key / macOS Keychain connectivity for configured Syncer host(s).",
+            move check_ssh_schema,
+        ).with_title("Check SSH Connectivity").with_annotations(move ro_net),
+    ]
+
+    if !opts.read_only {
+        let pull_schema = sync_schema.clone()
+        tools.push(
+            mcp.Tool.new(
+                "pull",
+                "Pull one or more configured entries from Linux to Mac using Syncer's safe --ff-only Git pull (refusing dirty trees) or rsync.",
+                move pull_schema,
+            ).with_title("Pull Entries (Linux -> Mac)").with_annotations(mut_sync.clone()),
+        )
+        tools.push(
+            mcp.Tool.new(
+                "push",
+                "Push one or more configured entries from Mac to Linux (auto-initializing remote Git repos with receive.denyCurrentBranch=updateInstead, or running rsync).",
+                move sync_schema,
+            ).with_title("Push Entries (Mac -> Linux)").with_annotations(move mut_sync),
+        )
+    }
+
+    let res_list = mcp.Resource {
+        uri: MCP_URI_ENTRIES.clone()
+        name: "entries"
+        title: .Some("Configured Syncer Entries")
+        description: .Some("JSON index of all Git repositories and rsync folders configured in Syncer with live local status.")
+        mime_type: .Some("application/json")
+    }
+    let res_tpl = mcp.Resource.Template {
+        uri_template: "syncer://entries/{id}/status"
+        name: "entry-status"
+        title: .Some("Syncer Entry Status")
+        description: .Some("Detailed local status JSON for a configured Syncer entry by ID.")
+        mime_type: .Some("application/json")
+    }
+
+    mcp.Catalog.new(mcp.Catalog.Spec {
+        tools
+        resources: .Static { items: [res_list] }
+        resource_templates: [res_tpl]
+        prompts: .Disabled
+    })?
+}
+
+pub fn build_mcp_session(opts: McpServerOpts) -> mcp.Session fails { mcp.Error } {
+    let catalog = build_mcp_catalog(opts)?
+    let cfg = mcp.Session.Config.new("syncer", SYNCER_VERSION.clone())
+    cfg.instructions = .Some(
+        "Syncer manages pre-configured Git repositories and rsync folders over SSH between Linux and Mac. Use list_entries first to discover configured entry IDs, preview_sync to inspect changes safely before syncing, and pull/push to transfer changes. Configuration cannot be edited via MCP.",
+    )
+    mcp.Session.new(move cfg, move catalog)?
+}
+
+priv fn find_config_entry(cfg: AppConfig, id: str) -> Option<RepoConfig> {
+    for r in cfg.repos {
+        if r.id == id {
+            return .Some(r.clone())
+        }
+    }
+    .None
+}
+
+priv fn configured_hosts(cfg: AppConfig) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in cfg.repos {
+        let h = r.remote_host.trim()
+        if !h.is_empty() && !out.contains(h) {
+            out.push(move h)
+        }
+    }
+    out
+}
+
+priv fn build_entry_summary(rc: RepoConfig, cfg: AppConfig) -> McpEntrySummary needs { std.sys.Process, std.sys.Fs } {
+    let st = inspect_entry_status(rc)
+    let rt = RepoRuntime { config: rc.clone(), status: st }
+    let can_pull = rt.can_pull()
+    let can_push = rt.can_push()
+    McpEntrySummary {
+        id: rc.id.clone()
+        name: rc.name.clone()
+        kind: if rc.is_rsync() { "rsync" } else { "git" }
+        remote_host: rc.remote_host.clone()
+        remote_repo: rc.remote_repo.clone()
+        local_repo: rc.local_repo.clone()
+        cloned: rt.status.cloned
+        branch: rt.status.branch.clone()
+        head_short: rt.status.head_short.clone()
+        dirty_count: rt.status.dirty_count
+        local_file_count: rt.status.local_file_count
+        can_pull
+        can_push
+        delete_extra: rc.delete_extra
+        excludes: rc.excludes.clone()
+        tray_checked: !cfg.tray_unchecked_ids.contains(rc.id)
+    }
+}
+
+priv fn build_entry_detail(rc: RepoConfig, cfg: AppConfig) -> McpEntryDetail needs { std.sys.Process, std.sys.Fs } {
+    let st = inspect_entry_status(rc)
+    let rt = RepoRuntime { config: rc.clone(), status: st }
+    let can_pull = rt.can_pull()
+    let can_push = rt.can_push()
+    McpEntryDetail {
+        id: rc.id.clone()
+        name: rc.name.clone()
+        kind: if rc.is_rsync() { "rsync" } else { "git" }
+        remote_host: rc.remote_host.clone()
+        remote_repo: rc.remote_repo.clone()
+        local_repo: rc.local_repo.clone()
+        cloned: rt.status.cloned
+        branch: rt.status.branch.clone()
+        detached: rt.status.detached
+        is_shallow: rt.status.is_shallow
+        has_commits: rt.status.has_commits
+        head_short: rt.status.head_short.clone()
+        dirty_count: rt.status.dirty_count
+        dirty_files: rt.status.dirty_files.clone()
+        recent_commits: rt.status.recent_commits.clone()
+        local_file_count: rt.status.local_file_count
+        can_pull
+        can_push
+        delete_extra: rc.delete_extra
+        excludes: rc.excludes.clone()
+        tray_checked: !cfg.tray_unchecked_ids.contains(rc.id)
+    }
+}
+
+priv fn build_list_entries_payload(st: McpServerState) -> McpListEntriesResult needs { std.sys.Process, std.sys.Fs } {
+    let cfg = load_config(st.home)
+    let entries: Vec<McpEntrySummary> = []
+    for rc in cfg.repos {
+        entries.push(build_entry_summary(rc, cfg))
+    }
+    let count = entries.len()
+    McpListEntriesResult {
+        entries
+        count
+        read_only_mode: st.opts.read_only
+    }
+}
+
+priv fn host_conn_str(c: HostConnState) -> str {
+    match c {
+        .Connected => "connected"
+        .Connecting => "connecting"
+        .AuthRequired => "auth_required"
+        .Error => "error"
+        .Disconnected => "disconnected"
+    }
+}
+
+priv fn handle_sync_batch(
+    mut st: McpServerState,
+    args: SyncBatchArgs,
+    pull: bool,
+) -> mcp.Tool.Result needs { std.sys.Process, std.sys.Fs, SecHost, ui.desktop.CredentialHost } {
+    let dir_str = if pull { "pull" } else { "push" }
+    let cfg = load_config(st.home)
+
+    let targets: Vec<RepoConfig> = []
+    match args.ids {
+        .None => {
+            for rc in cfg.repos {
+                targets.push(rc.clone())
+            }
+        }
+        .Some(req_ids) => {
+            if req_ids.is_empty() {
+                return mcp.Tool.Result.error("ids cannot be empty; omit 'ids' to $dir_str all configured entries.")
+            }
+            let seen: Vec<str> = []
+            for rid in req_ids {
+                if seen.contains(rid) { continue }
+                let .Some(rc) = find_config_entry(cfg, rid) else {
+                    return mcp.Tool.Result.error("Unknown Syncer entry ID '$rid'. Call list_entries to see configured IDs.")
+                }
+                seen.push(rid.clone())
+                targets.push(move rc)
+            }
+        }
+    }
+
+    if targets.is_empty() {
+        return make_tool_result(McpSyncBatchResult { direction: dir_str, ok: true, results: [] }, false)
+    }
+
+    let results: Vec<McpSyncItemResult> = []
+    let all_ok = true
+    for rc in targets {
+        // Mirror-delete guard: require explicit confirm_delete: true before running rsync --delete.
+        if rc.is_rsync() && rc.delete_extra && !args.confirm_delete {
+            let act = if pull { PendingAction.PreviewPull } else { PendingAction.PreviewPush }
+            let rep = mcp_exec_sync(
+                mut st.active_hosts,
+                st.pid,
+                st.self_exe,
+                st.base_env.view_of(),
+                mut st.askpass_seq,
+                rc,
+                act,
+            )
+            all_ok = false
+            results.push(McpSyncItemResult {
+                id: rc.id.clone()
+                name: rc.name.clone()
+                kind: "rsync"
+                direction: dir_str.clone()
+                ok: false
+                warn_only: true
+                auth_required: rep.auth_required
+                needs_delete_confirmation: true
+                summary: "Confirmation required: '${rc.name}' has mirror delete (--delete) enabled. Review preview_items and re-run with confirm_delete=true."
+                error: rep.error
+                head_short: rep.status.head_short
+                dirty_count: rep.status.dirty_count
+                preview_items: rep.status.preview_items
+                logs: rep.logs
+            })
+            continue
+        }
+
+        let act = if pull { PendingAction.Pull } else { PendingAction.Push }
+        let rep = mcp_exec_sync(
+            mut st.active_hosts,
+            st.pid,
+            st.self_exe,
+            st.base_env.view_of(),
+            mut st.askpass_seq,
+            rc,
+            act,
+        )
+        if !rep.ok { all_ok = false }
+        results.push(McpSyncItemResult {
+            id: rc.id.clone()
+            name: rc.name.clone()
+            kind: if rc.is_rsync() { "rsync" } else { "git" }
+            direction: dir_str.clone()
+            ok: rep.ok
+            warn_only: rep.warn_only
+            auth_required: rep.auth_required
+            needs_delete_confirmation: false
+            summary: rep.summary
+            error: rep.error
+            head_short: rep.status.head_short
+            dirty_count: rep.status.dirty_count
+            preview_items: rep.status.preview_items
+            logs: rep.logs
+        })
+    }
+
+    make_tool_result(McpSyncBatchResult { direction: dir_str, ok: all_ok, results }, !all_ok)
+}
+
+priv fn handle_tool_call(
+    mut st: McpServerState,
+    call: mcp.Tool.Call,
+) -> mcp.Tool.Result needs { std.sys.Process, std.sys.Fs, SecHost, ui.desktop.CredentialHost } {
+    if call.name == "list_entries" {
+        if !call.arguments_raw.is_empty() && call.arguments_raw != "{}" {
+            if (try call.decode<EmptyArgs>()) is .Err(bad) {
+                return mcp.Tool.Result.error("Invalid arguments for list_entries: ${bad.format()}")
+            }
+        }
+        let payload = build_list_entries_payload(st)
+        return make_tool_result(payload, false)
+    }
+
+    if call.name == "get_status" {
+        let args = match (try call.decode<IdArgs>()) {
+            .Ok(a) => move a
+            .Err(bad) => return mcp.Tool.Result.error("Invalid arguments for get_status: ${bad.format()}")
+        }
+        let cfg = load_config(st.home)
+        let .Some(rc) = find_config_entry(cfg, args.id) else {
+            return mcp.Tool.Result.error("Unknown Syncer entry ID '${args.id}'. Call list_entries to see configured IDs.")
+        }
+        let detail = build_entry_detail(rc, cfg)
+        return make_tool_result(detail, false)
+    }
+
+    if call.name == "preview_sync" {
+        let args = match (try call.decode<PreviewArgs>()) {
+            .Ok(a) => move a
+            .Err(bad) => return mcp.Tool.Result.error("Invalid arguments for preview_sync: ${bad.format()}")
+        }
+        let pull = if args.direction == "pull" {
+            true
+        } else if args.direction == "push" {
+            false
+        } else {
+            return mcp.Tool.Result.error("Invalid direction '${args.direction}': expected 'pull' or 'push'.")
+        }
+        let cfg = load_config(st.home)
+        let .Some(rc) = find_config_entry(cfg, args.id) else {
+            return mcp.Tool.Result.error("Unknown Syncer entry ID '${args.id}'. Call list_entries to see configured IDs.")
+        }
+        let act = if pull { PendingAction.PreviewPull } else { PendingAction.PreviewPush }
+        let rep = mcp_exec_sync(
+            mut st.active_hosts,
+            st.pid,
+            st.self_exe,
+            st.base_env.view_of(),
+            mut st.askpass_seq,
+            rc,
+            act,
+        )
+        let res = McpSyncItemResult {
+            id: rc.id.clone()
+            name: rc.name.clone()
+            kind: if rc.is_rsync() { "rsync" } else { "git" }
+            direction: args.direction
+            ok: rep.ok
+            warn_only: rep.warn_only
+            auth_required: rep.auth_required
+            needs_delete_confirmation: false
+            summary: rep.summary
+            error: rep.error
+            head_short: rep.status.head_short
+            dirty_count: rep.status.dirty_count
+            preview_items: rep.status.preview_items
+            logs: rep.logs
+        }
+        let is_err = !res.ok
+        return make_tool_result(res, is_err)
+    }
+
+    if call.name == "check_ssh" {
+        let args = if call.arguments_raw.is_empty() || call.arguments_raw == "{}" {
+            CheckSshArgs {}
+        } else {
+            match (try call.decode<CheckSshArgs>()) {
+                .Ok(a) => move a
+                .Err(bad) => return mcp.Tool.Result.error("Invalid arguments for check_ssh: ${bad.format()}")
+            }
+        }
+        let cfg = load_config(st.home)
+        let allowed = configured_hosts(cfg)
+        let targets: Vec<str> = match args.host {
+            .None => allowed
+            .Some(h) => {
+                let trimmed = h.trim()
+                if !allowed.contains(trimmed) {
+                    return mcp.Tool.Result.error("Host '$trimmed' is not configured in Syncer. Only pre-configured hosts may be checked.")
+                }
+                [trimmed]
+            }
+        }
+        let checks: Vec<McpHostCheck> = []
+        for host in targets {
+            let (conn, detail) = mcp_check_ssh_host(
+                mut st.active_hosts,
+                st.pid,
+                st.self_exe,
+                st.base_env.view_of(),
+                mut st.askpass_seq,
+                host,
+            )
+            checks.push(McpHostCheck {
+                host: host.clone()
+                state: host_conn_str(conn)
+                detail
+            })
+        }
+        return make_tool_result(McpCheckSshResult { hosts: checks }, false)
+    }
+
+    if call.name == "pull" {
+        if st.opts.read_only {
+            return mcp.Tool.Result.error("Syncer MCP server is running in --read-only mode; pull is disabled.")
+        }
+        let args = if call.arguments_raw.is_empty() || call.arguments_raw == "{}" {
+            SyncBatchArgs {}
+        } else {
+            match (try call.decode<SyncBatchArgs>()) {
+                .Ok(a) => move a
+                .Err(bad) => return mcp.Tool.Result.error("Invalid arguments for pull: ${bad.format()}")
+            }
+        }
+        return handle_sync_batch(mut st, args, true)
+    }
+
+    if call.name == "push" {
+        if st.opts.read_only {
+            return mcp.Tool.Result.error("Syncer MCP server is running in --read-only mode; push is disabled.")
+        }
+        let args = if call.arguments_raw.is_empty() || call.arguments_raw == "{}" {
+            SyncBatchArgs {}
+        } else {
+            match (try call.decode<SyncBatchArgs>()) {
+                .Ok(a) => move a
+                .Err(bad) => return mcp.Tool.Result.error("Invalid arguments for push: ${bad.format()}")
+            }
+        }
+        return handle_sync_batch(mut st, args, false)
+    }
+
+    mcp.Tool.Result.error("Unknown tool '${call.name}'.")
+}
+
+priv fn parse_status_resource_id(uri: str) -> Option<str> {
+    if !uri.starts_with(MCP_URI_STATUS_PREFIX) || !uri.ends_with(MCP_URI_STATUS_SUFFIX) {
+        return .None
+    }
+    let start = MCP_URI_STATUS_PREFIX.len()
+    let end = uri.len() - MCP_URI_STATUS_SUFFIX.len()
+    if end <= start {
+        return .None
+    }
+    let id_v: view str = uri[start..end]
+    let id = id_v.to_owned()
+    if id.contains("/") {
+        return .None
+    }
+    .Some(move id)
+}
+
+pub fn handle_mcp_event(
+    mut st: McpServerState,
+    mut session: mcp.Session,
+    move event: mcp.Event,
+) needs { std.sys.Process, std.sys.Fs, SecHost, ui.desktop.CredentialHost } {
+    match move event {
+        .CallTool { call } => {
+            let cid = call.id
+            let result = handle_tool_call(mut st, call)
+            let _ = session.reply_tool(cid, move result)
+        }
+        .ReadResource { request } => {
+            let cid = request.id
+            let uri = request.uri
+            if uri == MCP_URI_ENTRIES {
+                let payload = build_list_entries_payload(st)
+                let text = std.json.encode(payload)
+                let _ = session.reply_resource_contents(cid, [
+                    .Text { uri, mime_type: .Some("application/json"), text }
+                ])
+                return
+            }
+            if parse_status_resource_id(uri) is .Some(id) {
+                let cfg = load_config(st.home)
+                if find_config_entry(cfg, id) is .Some(rc) {
+                    let detail = build_entry_detail(rc, cfg)
+                    let text = std.json.encode(detail)
+                    let _ = session.reply_resource_contents(cid, [
+                        .Text { uri, mime_type: .Some("application/json"), text }
+                    ])
+                    return
+                }
+            }
+            let _ = session.reply_error(cid, mcp.resource_not_found(uri))
+        }
+        _ => ()
+    }
+}
+
+pub fn run_mcp_stdio(
+    home: str,
+    pid: u32,
+    self_exe: str,
+    base_env: Vec<str>,
+    opts: McpServerOpts,
+) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, SecHost, ui.desktop.CredentialHost } {
+    let st = McpServerState {
+        home: home.clone()
+        pid
+        self_exe: self_exe.clone()
+        base_env: base_env.clone()
+        opts
+    }
+    defer cleanup_active_hosts(st.active_hosts.view_of(), st.pid)
+
+    let session = match (try build_mcp_session(opts)) {
+        .Ok(s) => move s
+        .Err(e) => {
+            std.sys.Stdio.eprintln("syncer --mcp init error: ${e.message}")
+            return 1u8
+        }
+    }
+
+    let runner = mcp.stdio.Runner.new()
+    loop {
+        let ev_opt = match (try runner.next(mut session)) {
+            .Ok(ev) => move ev
+            .Err(e) => {
+                std.sys.Stdio.eprintln("syncer --mcp io error: ${e.message}")
+                return 1u8
+            }
+        }
+        let .Some(ev) = move ev_opt else { break }
+        handle_mcp_event(mut st, mut session, move ev)
+        if (try runner.flush(mut session)) is .Err(e) {
+            std.sys.Stdio.eprintln("syncer --mcp flush error: ${e.message}")
+            return 1u8
+        }
+    }
+    0u8
+}

@@ -690,3 +690,283 @@ priv fn handle_rsync(
         repo_id: repo_id.clone(), op, ok: true, warn_only: false, summary, error: "", status: post
     })
 }
+
+pub struct SyncExecReport {
+    ok: bool = false
+    warn_only: bool = false
+    auth_required: bool = false
+    summary: str = ""
+    error: str = ""
+    status: RepoStatus = RepoStatus {}
+    logs: Vec<str> = []
+}
+
+pub fn inspect_entry_status(rc: RepoConfig) -> RepoStatus needs { std.sys.Process, std.sys.Fs } {
+    match rc.entry_kind() {
+        .Git => inspect_local_status(rc.local_repo)
+        .Rsync => inspect_rsync_local_status(rc.local_repo)
+    }
+}
+
+pub fn cleanup_active_hosts(active_hosts: [str], pid: u32) needs { std.sys.Process, std.sys.Fs, SecHost } {
+    for h in active_hosts {
+        let sock = ssh_socket_path(pid, h)
+        ssh_disconnect(h, sock)
+    }
+    SecHost.remove_empty_dir(ssh_runtime_dir(pid))
+}
+
+priv fn read_keychain_password(host: str) -> Option<str> needs { ui.desktop.CredentialHost } {
+    match (try ui.desktop.CredentialHost.get(KEYCHAIN_SERVICE, host)) {
+        .Ok(raw) => {
+            let decoded: Option<str> = try { .Some(std.text.from_utf8(raw)?) } catch {
+                std.Malformed { .. } => .None
+            }
+            if move decoded is .Some(pw) {
+                if pw.is_empty() { .None } else { .Some(move pw) }
+            } else {
+                .None
+            }
+        }
+        .Err(_) => .None
+    }
+}
+
+pub fn mcp_check_ssh_host(
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    mut askpass_seq: u64,
+    host: str,
+) -> (HostConnState, str) needs { std.sys.Process, std.sys.Fs, SecHost, ui.desktop.CredentialHost } {
+    if (try validate_remote_host(host)) is .Err(ve) {
+        return (.Error, ve.message())
+    }
+    let sock = ssh_socket_path(pid, host)
+    if ssh_check_alive(host, sock) {
+        track_host(mut active_hosts, host)
+        return (.Connected, "ControlMaster session active")
+    }
+    askpass_seq += 1u64
+    match ssh_connect(pid, host, sock, .None, self_exe, base_env, askpass_seq) {
+        .Connected { .. } => {
+            track_host(mut active_hosts, host)
+            (.Connected, "Connected via SSH key (10m ControlPersist)")
+        }
+        .NeedsAuth { .. } => {
+            let kc_pw = read_keychain_password(host)
+            if move kc_pw is .Some(pw) {
+                askpass_seq += 1u64
+                match ssh_connect(pid, host, sock, .Some(move pw), self_exe, base_env, askpass_seq) {
+                    .Connected { .. } => {
+                        track_host(mut active_hosts, host)
+                        (.Connected, "Connected via Keychain (10m ControlPersist)")
+                    }
+                    .NeedsAuth { .. } => (
+                        .AuthRequired,
+                        "SSH authentication failed for $host. Open Syncer and reconnect once to refresh Keychain.",
+                    )
+                    .Failed { error } => (.Error, error)
+                }
+            } else {
+                (
+                    .AuthRequired,
+                    "SSH key unavailable and no Keychain password saved for $host. Open Syncer and connect once (saving to Keychain).",
+                )
+            }
+        }
+        .Failed { error } => (.Error, error)
+    }
+}
+
+pub fn mcp_preview_git(
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    mut askpass_seq: u64,
+    target: RepoConfig,
+) -> SyncExecReport needs { std.sys.Process, std.sys.Fs, SecHost, ui.desktop.CredentialHost } {
+    if (try validate_repo_config(target)) is .Err(ve) {
+        return SyncExecReport { ok: false, summary: "Invalid config", error: ve.message() }
+    }
+    let pre = inspect_local_status(target.local_repo)
+    let branch = if !pre.cloned || pre.detached || pre.branch.is_empty() { "main" } else { pre.branch.clone() }
+    if (try validate_branch_name(branch)) is .Err(be) {
+        return SyncExecReport { ok: false, summary: "Invalid branch", error: be.message(), status: pre }
+    }
+
+    let (conn, detail) = mcp_check_ssh_host(mut active_hosts, pid, self_exe, base_env, mut askpass_seq, target.remote_host)
+    if conn is .AuthRequired {
+        return SyncExecReport {
+            ok: false
+            auth_required: true
+            summary: "SSH authentication required"
+            error: detail
+            status: pre
+        }
+    }
+    if !(conn is .Connected) {
+        return SyncExecReport {
+            ok: false
+            summary: "SSH connection failed"
+            error: detail
+            status: pre
+        }
+    }
+
+    let sock = ssh_socket_path(pid, target.remote_host)
+    let ssh_cmd = git_ssh_command(sock)
+    let remote_url = "ssh://${target.remote_host}${target.remote_repo}"
+    let ls_res = run_cmd(
+        "git",
+        ["-c", "core.sshCommand=$ssh_cmd", "ls-remote", "--heads", "--", remote_url, "refs/heads/$branch"],
+        "",
+        30u64,
+        .None,
+    )
+    if !ls_res.ok {
+        let err = first_error_line(ls_res.stderr, ls_res.stdout, "git ls-remote failed (exit ${ls_res.code})")
+        return SyncExecReport { ok: false, summary: "Preview failed", error: err, status: pre }
+    }
+
+    let remote_sha = ""
+    let trimmed = ls_res.stdout.trim()
+    if !trimmed.is_empty() {
+        let tab_pos: Option<u64> = try { .Some(trimmed.find("\t")?) } catch { NotFound => .None }
+        if tab_pos is .Some(pos) {
+            let v: view str = trimmed[0u64..pos]
+            remote_sha = v.to_owned()
+        } else {
+            remote_sha = trimmed
+        }
+    }
+
+    let local_sha = ""
+    if pre.cloned && pre.has_commits {
+        let rev = run_cmd("git", ["-C", target.local_repo.clone(), "rev-parse", "HEAD"], "", 10u64, .None)
+        if rev.ok {
+            local_sha = rev.stdout.trim()
+        }
+    }
+
+    let items: Vec<str> = []
+    items.push("branch: $branch")
+    if !pre.cloned {
+        items.push("local: not cloned yet")
+    } else if local_sha.is_empty() {
+        items.push("local: no commits yet")
+    } else {
+        items.push("local_head: $local_sha")
+    }
+    if remote_sha.is_empty() {
+        items.push("remote: branch '$branch' not found on remote")
+    } else {
+        items.push("remote_head: $remote_sha")
+    }
+    if pre.dirty_count > 0u64 {
+        items.push("dirty_files: ${pre.dirty_count} (pull will be paused until clean)")
+    }
+
+    let summary = if !pre.cloned {
+        if remote_sha.is_empty() { "Not cloned locally and branch '$branch' not on remote" } else { "Ready to clone '$branch' from remote" }
+    } else if remote_sha.is_empty() {
+        "Remote branch '$branch' does not exist yet (ready to push)"
+    } else if local_sha == remote_sha {
+        "Local and remote '$branch' are at the same commit"
+    } else {
+        "Local and remote '$branch' differ"
+    }
+
+    let post = move pre
+    post.preview_label = "Git preview ($branch)"
+    post.preview_items = move items
+    SyncExecReport {
+        ok: true
+        warn_only: post.dirty_count > 0u64
+        summary
+        status: post
+    }
+}
+
+priv fn drain_single_exec(res_ch: std.sync.Channel<WorkerEvent>) -> SyncExecReport {
+    let report = SyncExecReport {}
+    loop {
+        let ev = match res_ch.try_recv() {
+            .Ok(e) => move e
+            .Err(_) => break
+        }
+        match move ev {
+            .RepoLog { text, .. } => report.logs.push(move text)
+            .AuthNeeded { reason, .. } => {
+                report.auth_required = true
+                report.error = reason
+            }
+            .RepoOpFinished { ok, warn_only, summary, error, status, .. } => {
+                report.ok = ok
+                report.warn_only = warn_only
+                report.summary = summary
+                report.error = error
+                report.status = move status
+            }
+            _ => ()
+        }
+    }
+    report
+}
+
+pub fn mcp_exec_sync(
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    mut askpass_seq: u64,
+    target: RepoConfig,
+    action: PendingAction,
+) -> SyncExecReport needs { std.sys.Process, std.sys.Fs, SecHost, ui.desktop.CredentialHost } {
+    if (action is .PreviewPull | .PreviewPush) && !target.is_rsync() {
+        return mcp_preview_git(mut active_hosts, pid, self_exe, base_env, mut askpass_seq, target)
+    }
+
+    let attempt: u64 = 0u64
+    while attempt < 2u64 {
+        let res_ch = std.sync.Channel.new<WorkerEvent>(0u64)
+        let res_sink = res_ch.sink()
+        askpass_seq += 1u64
+        match action {
+            .Pull => match target.entry_kind() {
+                .Git => handle_pull(res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target)
+                .Rsync => handle_rsync(res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, true, false)
+            }
+            .Push => match target.entry_kind() {
+                .Git => handle_push(res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target)
+                .Rsync => handle_rsync(res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, false, false)
+            }
+            .PreviewPull => handle_rsync(res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, true, true)
+            .PreviewPush => handle_rsync(res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, false, true)
+            _ => ()
+        }
+        let report = drain_single_exec(res_ch)
+        std.sync.Sink.release(move res_sink)
+        std.sync.Channel.release(move res_ch)
+
+        if report.auth_required && attempt == 0u64 {
+            let (conn, detail) = mcp_check_ssh_host(mut active_hosts, pid, self_exe, base_env, mut askpass_seq, target.remote_host)
+            if conn is .Connected {
+                attempt += 1u64
+                continue
+            }
+            return SyncExecReport {
+                ok: false
+                auth_required: conn is .AuthRequired
+                summary: if conn is .AuthRequired { "SSH authentication required" } else { "SSH connection failed" }
+                error: detail
+                status: inspect_entry_status(target)
+                logs: report.logs
+            }
+        }
+        return report
+    }
+    SyncExecReport { ok: false, summary: "Sync failed", error: "Exhausted authentication attempts" }
+}

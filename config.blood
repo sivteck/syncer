@@ -147,6 +147,7 @@ pub fn load_config(home: str) -> AppConfig needs { std.sys.Fs } {
                     theme: cfg.theme
                     desktop_notifications: cfg.desktop_notifications
                     run_in_background: cfg.run_in_background
+                    tray_unchecked_ids: cfg.tray_unchecked_ids
                     repos: valid_repos
                 }
             }
@@ -158,6 +159,7 @@ pub fn load_config(home: str) -> AppConfig needs { std.sys.Fs } {
         theme: "dark"
         desktop_notifications: true
         run_in_background: true
+        tray_unchecked_ids: []
         repos: []
     }
 }

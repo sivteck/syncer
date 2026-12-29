@@ -1241,3 +1241,241 @@ test "ui smoke: Light Mode main view and Dark/Light taskbar popover render clean
     let k3 = tray_scene.step_outline_with(s, mut shell, text, |st, mut v| draw_tray_panel(st, mut v))
     assert !(k3 is ui.engine.FrameKind.Idle)
 }
+
+test "verify: taskbar selection persists across config save and reload" {
+    provide {
+        std.sys.MemFs
+        ui.desktop.Host.Memory
+        ui.desktop.CredentialHost.Memory
+        TrayHost.Noop
+        SecHost.Noop
+    } {
+        let host = "dev@example.local"
+        let cfg = AppConfig {
+            version: 1u64
+            theme: "dark"
+            desktop_notifications: false
+            run_in_background: true
+            repos: [
+                RepoConfig { id: "r1", name: "r1", remote_host: host.clone(), remote_repo: "/home/dev/r1", local_repo: "/Users/dev/r1" }
+                RepoConfig { id: "r2", name: "r2", remote_host: host.clone(), remote_repo: "/home/dev/r2", local_repo: "/Users/dev/r2" }
+                RepoConfig { id: "r3", name: "r3", remote_host: host.clone(), remote_repo: "/home/dev/r3", local_repo: "/Users/dev/r3" }
+            ]
+        }
+        let s = AppState.from_config("/Users/dev", move cfg)
+        s.started = true
+
+        let req_ch = std.sync.Channel.new<WorkerReq>(0u64)
+        let res_ch = std.sync.Channel.new<WorkerEvent>(0u64)
+        let req_sink = req_ch.sink()
+        let tried_kc: Vec<str> = []
+        let cmds = ui.Cmds.new<Msg>()
+
+        // Uncheck r2 -> persists to MemFs config
+        update_app(mut s, .TrayToggleRepo { id: "r2" }, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert s.tray_is_checked("r1")
+        assert !s.tray_is_checked("r2")
+        assert s.tray_is_checked("r3")
+
+        // Simulate full app close & reopen from saved config
+        let reloaded_cfg = load_config("/Users/dev")
+        assert reloaded_cfg.tray_unchecked_ids == ["r2"]
+        let s2 = AppState.from_config("/Users/dev", move reloaded_cfg)
+        assert s2.tray_is_checked("r1")
+        assert !s2.tray_is_checked("r2")
+        assert s2.tray_is_checked("r3")
+
+        // Select None persists all 3 unchecked; Select All clears them
+        update_app(mut s2, .TraySelectNone, mut cmds, req_sink, res_ch, mut tried_kc)
+        let reloaded2 = load_config("/Users/dev")
+        assert reloaded2.tray_unchecked_ids.len() == 3u64
+        let s3 = AppState.from_config("/Users/dev", move reloaded2)
+        assert s3.tray_checked_count() == 0u64
+
+        update_app(mut s3, .TraySelectAll, mut cmds, req_sink, res_ch, mut tried_kc)
+        let reloaded3 = load_config("/Users/dev")
+        assert reloaded3.tray_unchecked_ids.is_empty()
+
+        std.sync.Sink.release(move req_sink)
+        std.sync.Channel.release(move req_ch)
+        std.sync.Channel.release(move res_ch)
+    }
+}
+
+test "verify: MCP catalog exposes exact 6-tool read/sync surface with zero config-edit tools" {
+    let cat_rw = build_mcp_catalog(McpServerOpts { read_only: false })?
+    let rw_names: Vec<str> = []
+    for t in cat_rw.tools() {
+        rw_names.push(t.name.clone())
+    }
+    assert rw_names == ["list_entries", "get_status", "preview_sync", "check_ssh", "pull", "push"]
+
+    let cat_ro = build_mcp_catalog(McpServerOpts { read_only: true })?
+    let ro_names: Vec<str> = []
+    for t in cat_ro.tools() {
+        ro_names.push(t.name.clone())
+    }
+    assert ro_names == ["list_entries", "get_status", "preview_sync", "check_ssh"]
+}
+
+priv fn mcp_roundtrip(
+    mut st: McpServerState,
+    mut session: mcp.Session,
+    req_json: str,
+) -> str needs { std.sys.Process, std.sys.Fs, SecHost, ui.desktop.CredentialHost } {
+    let req_bytes = std.bytes.of_str(req_json)
+    if session.feed(req_bytes.view_of()) is .Some(ev) {
+        handle_mcp_event(mut st, mut session, move ev)
+    }
+    let out = ""
+    for msg in session.take_outbound() {
+        let s = msg.bytes.to_str() ?? ""
+        if !out.is_empty() { out.push("\n") }
+        out.push(s)
+    }
+    out
+}
+
+test "verify: MCP session handshake, tools, resources, and security guards" {
+    provide {
+        std.sys.Host
+        ui.desktop.CredentialHost.Memory
+        SecHost.Live
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("syncer-mcp-test-")?
+        defer { let _ = try tmp.close() }
+        let home = tmp.path().clone()
+        let local_repo = "$home/demo_repo"
+        std.sys.Fs.make_dir_all(local_repo)?
+
+        // Create a real local git repo with 1 commit + 1 dirty file
+        let _ = run_cmd("git", ["init", "-b", "main", "--", local_repo.clone()], "", 15u64, .None)
+        let _ = run_cmd("git", ["-C", local_repo.clone(), "config", "user.email", "test@example.com"], "", 10u64, .None)
+        let _ = run_cmd("git", ["-C", local_repo.clone(), "config", "user.name", "Tester"], "", 10u64, .None)
+        std.sys.write_text("$local_repo/README.md", "hello\n")?
+        let _ = run_cmd("git", ["-C", local_repo.clone(), "add", "."], "", 10u64, .None)
+        let _ = run_cmd("git", ["-C", local_repo.clone(), "commit", "-m", "init commit"], "", 10u64, .None)
+        std.sys.write_text("$local_repo/dirty.txt", "wip\n")?
+
+        let cfg = AppConfig {
+            version: 1u64
+            theme: "dark"
+            desktop_notifications: false
+            run_in_background: true
+            tray_unchecked_ids: ["assets"]
+            repos: [
+                RepoConfig {
+                    id: "demo"
+                    name: "demo"
+                    remote_host: "dev@example.invalid"
+                    remote_repo: "/home/dev/demo"
+                    local_repo: local_repo.clone()
+                    kind: "git"
+                }
+                RepoConfig {
+                    id: "assets"
+                    name: "assets"
+                    remote_host: "dev@example.invalid"
+                    remote_repo: "/home/dev/assets"
+                    local_repo: "$home/assets"
+                    kind: "rsync"
+                    delete_extra: true
+                }
+            ]
+        }
+        save_config(home, cfg)?
+
+        let st = McpServerState {
+            home: home.clone()
+            pid: std.sys.Process.pid()
+            self_exe: ""
+            base_env: []
+            opts: McpServerOpts { read_only: false }
+        }
+        let session = build_mcp_session(McpServerOpts { read_only: false })?
+
+        // 1. Handshake
+        let init_rep = mcp_roundtrip(
+            mut st,
+            mut session,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        )
+        assert init_rep.contains(r#""name":"syncer""#)
+        assert init_rep.contains(r#""tools""#)
+        assert init_rep.contains(r#""resources""#)
+
+        let _ = mcp_roundtrip(mut st, mut session, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+
+        // 2. list_entries returns both repos + live dirty count + tray_checked state
+        let list_rep = mcp_roundtrip(
+            mut st,
+            mut session,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_entries","arguments":{}}}"#,
+        )
+        assert list_rep.contains(r#""id":"demo""#)
+        assert list_rep.contains(r#""dirty_count":1"#)
+        assert list_rep.contains(r#""id":"assets""#)
+        assert list_rep.contains(r#""tray_checked":false"#)
+
+        // 3. get_status returns branch, commit, and dirty files
+        let st_rep = mcp_roundtrip(
+            mut st,
+            mut session,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_status","arguments":{"id":"demo"}}}"#,
+        )
+        assert st_rep.contains(r#""branch":"main""#)
+        assert st_rep.contains("init commit")
+        assert st_rep.contains("dirty.txt")
+
+        // 4. Security: unknown entry ID rejected
+        let bad_id_rep = mcp_roundtrip(
+            mut st,
+            mut session,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_status","arguments":{"id":"../etc/passwd"}}}"#,
+        )
+        assert bad_id_rep.contains(r#""isError":true"#)
+        assert bad_id_rep.contains("Unknown Syncer entry ID")
+
+        // 5. Security: unconfigured SSH host rejected by check_ssh
+        let bad_host_rep = mcp_roundtrip(
+            mut st,
+            mut session,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"check_ssh","arguments":{"host":"attacker@evil.example"}}}"#,
+        )
+        assert bad_host_rep.contains(r#""isError":true"#)
+        assert bad_host_rep.contains("not configured in Syncer")
+
+        // 6. Security: empty ids list rejected on pull
+        let empty_ids_rep = mcp_roundtrip(
+            mut st,
+            mut session,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"pull","arguments":{"ids":[]}}}"#,
+        )
+        assert empty_ids_rep.contains(r#""isError":true"#)
+
+        // 7. Dirty-tree safety guard: pull on dirty git repo skips safely without touching SSH!
+        let dirty_pull_rep = mcp_roundtrip(
+            mut st,
+            mut session,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"pull","arguments":{"ids":["demo"]}}}"#,
+        )
+        assert dirty_pull_rep.contains(r#""warn_only":true"#)
+        assert dirty_pull_rep.contains("local edits")
+
+        // 8. MCP Resources: syncer://entries and syncer://entries/demo/status
+        let res1 = mcp_roundtrip(
+            mut st,
+            mut session,
+            r#"{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"syncer://entries"}}"#,
+        )
+        assert res1.contains("syncer://entries")
+        assert res1.contains("demo")
+
+        let res2 = mcp_roundtrip(
+            mut st,
+            mut session,
+            r#"{"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"syncer://entries/demo/status"}}"#,
+        )
+        assert res2.contains("init commit")
+    }
+}

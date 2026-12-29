@@ -45,6 +45,28 @@ pub fn main() -> u8 {
             .Err(_) => ""
         }
         let base_env = snapshot_env()
+
+        // Headless CLI fast paths (run before AppKit/Metal initialization):
+        //   Syncer --mcp [--read-only]
+        //   Syncer --version
+        let cli_args = std.os.args()
+        let mcp_mode = false
+        let mcp_read_only = false
+        for arg in cli_args {
+            if arg == "--mcp" {
+                mcp_mode = true
+            } else if arg == "--read-only" {
+                mcp_read_only = true
+            } else if arg == "--version" {
+                let line = std.bytes.of_str("syncer $SYNCER_VERSION\n")
+                let _ = try std.sys.Stdio.write_out(line.view_of())
+                return 0u8
+            }
+        }
+        if mcp_mode {
+            return run_mcp_stdio(home, pid, self_exe, base_env, McpServerOpts { read_only: mcp_read_only })
+        }
+
         let cfg = load_config(home)
         let state = AppState.from_config(home, move cfg)
 
