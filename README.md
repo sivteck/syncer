@@ -6,6 +6,28 @@ A native macOS app built in [Blood](https://github.com/anomalyco/blood) for manu
   <img src="docs/screenshot.png" alt="Syncer — Git repository sync view" width="900" />
 </p>
 
+## Quick Install
+
+Requires macOS 15+ (Apple Silicon), [Blood](https://github.com/anomalyco/blood), `git`, `ssh`, and `rsync`. Clone, build, and install to `~/Applications`:
+
+```bash
+git clone https://github.com/sivteck/syncer.git ~/syncer && \
+cd ~/syncer && \
+./scripts/build-app.sh && \
+mkdir -p ~/Applications && \
+rm -rf ~/Applications/Syncer.app && \
+cp -R Syncer.app ~/Applications/Syncer.app && \
+open ~/Applications/Syncer.app
+```
+
+*(Prefer a system-wide install? Replace `~/Applications` with `/Applications`.)*
+
+To update later after pulling new commits:
+
+```bash
+cd ~/syncer && git pull && ./scripts/build-app.sh && rm -rf ~/Applications/Syncer.app && cp -R Syncer.app ~/Applications/Syncer.app
+```
+
 ## Highlights
 
 - **SSH ControlMaster Multiplexing** — Connects once per unique remote host (`ControlPersist=10m`), shares the session across all repos and folders on that host, and cleans up all sockets on exit.
