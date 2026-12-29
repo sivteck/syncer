@@ -984,3 +984,90 @@ test "headless UI renders rsync folder entry, dry-run preview, and rsync drawer"
     let k = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
     assert !(k is ui.engine.FrameKind.Idle)
 }
+
+test "regression: PullAll across 3 repos retries all repos after single Keychain auth" {
+    provide {
+        std.sys.MemFs
+        ui.desktop.Host.Memory
+        ui.desktop.CredentialHost.Memory
+        TrayHost.Noop
+        SecHost.Noop
+    } {
+        let host = "dev@example.local"
+        let pw_bytes = std.bytes.of_str("saved-kc-pass")
+        ui.desktop.CredentialHost.set(KEYCHAIN_SERVICE, host, pw_bytes.view_of())?
+
+        let cfg = AppConfig {
+            version: 1u64
+            theme: "dark"
+            desktop_notifications: false
+            repos: [
+                RepoConfig { id: "r1", name: "r1", remote_host: host.clone(), remote_repo: "/home/dev/r1", local_repo: "/Users/dev/r1" }
+                RepoConfig { id: "r2", name: "r2", remote_host: host.clone(), remote_repo: "/home/dev/r2", local_repo: "/Users/dev/r2" }
+                RepoConfig { id: "r3", name: "r3", remote_host: host.clone(), remote_repo: "/home/dev/r3", local_repo: "/Users/dev/r3" }
+            ]
+        }
+        let s = AppState.from_config("/Users/dev", move cfg)
+        s.started = true
+        for i in 0u64..3u64 {
+            s.repos[i].status = RepoStatus {
+                checked: true, cloned: true, branch: "main", detached: false, has_commits: true, dirty_count: 0u64,
+            }
+        }
+
+        let req_ch = std.sync.Channel.new<WorkerReq>(0u64)
+        let res_ch = std.sync.Channel.new<WorkerEvent>(0u64)
+        let req_sink = req_ch.sink()
+        let res_sink = res_ch.sink()
+        let tried_kc: Vec<str> = []
+        let cmds = ui.Cmds.new<Msg>()
+
+        // 1. User triggers Pull All while SSH is disconnected
+        update_app(mut s, .PullAll, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert s.repos[0u64].op is .Pulling
+        assert s.repos[1u64].op is .Pulling
+        assert s.repos[2u64].op is .Pulling
+        // Drain the 3 initial PullRepo requests
+        for _ in 0u64..3u64 {
+            let _ = req_ch.try_recv()
+        }
+
+        // 2. Worker fails key auth on all 3 queued repos before ConnectHost runs
+        for rid in ["r1", "r2", "r3"] {
+            let _ = res_sink.try_send(.HostUpdated { host: host.clone(), conn: .AuthRequired, detail: "Password required" })
+            let _ = res_sink.try_send(.AuthNeeded { host: host.clone(), reason: "SSH key unavailable", retry_repo_id: rid.clone(), retry_action: .Pull })
+            let _ = res_sink.try_send(.RepoPhase { repo_id: rid.clone(), op: .Idle, detail: "" })
+        }
+        update_app(mut s, .PollWorker, mut cmds, req_sink, res_ch, mut tried_kc)
+
+        // Must NOT open password dialog (Keychain handled it) and must queue ONLY 1 ConnectHost
+        assert !s.auth_dialog.open
+        assert s.pending_retries.len() == 3u64
+        assert req_ch.try_recv() is .Ok(.ConnectHost { .. })
+        assert req_ch.try_recv() is .Err(_)
+
+        // 3. Worker finishes Keychain ConnectHost -> ALL 3 repos must be re-queued!
+        let _ = res_sink.try_send(.HostUpdated { host: host.clone(), conn: .Connected, detail: "Connected" })
+        let _ = res_sink.try_send(.HostConnectedForRetry { host: host.clone(), retry_repo_id: "r1", retry_action: .Pull })
+        update_app(mut s, .PollWorker, mut cmds, req_sink, res_ch, mut tried_kc)
+
+        assert s.pending_retries.is_empty()
+        assert s.repos[0u64].op is .Pulling
+        assert s.repos[1u64].op is .Pulling
+        assert s.repos[2u64].op is .Pulling
+
+        let retried: Vec<str> = []
+        loop {
+            match req_ch.try_recv() {
+                .Ok(.PullRepo { target }) => retried.push(target.id)
+                _ => break
+            }
+        }
+        assert retried == ["r1", "r2", "r3"]
+
+        std.sync.Sink.release(move req_sink)
+        std.sync.Sink.release(move res_sink)
+        std.sync.Channel.release(move req_ch)
+        std.sync.Channel.release(move res_ch)
+    }
+}

@@ -395,12 +395,24 @@ pub fn update_app(
             })
         }
         .AuthCancel => {
+            let cancel_host = s.auth_dialog.host.clone()
             let retry_id = s.auth_dialog.retry_repo_id.clone()
+            let cancelled_jobs = s.take_pending_retries_for_host(cancel_host)
+            s.authenticating_hosts.retain { h => h != cancel_host }
             if !retry_id.is_empty() {
                 if s.find_repo_index(retry_id) is .Some(ix) {
                     s.repos[ix].op = .Idle
                     s.repos[ix].op_detail = ""
                     s.repos[ix].push_log(.Warn, "Cancelled SSH authentication.")
+                }
+            }
+            for pj in move cancelled_jobs {
+                if pj.repo_id != retry_id {
+                    if s.find_repo_index(pj.repo_id) is .Some(ix) {
+                        s.repos[ix].op = .Idle
+                        s.repos[ix].op_detail = ""
+                        s.repos[ix].push_log(.Warn, "Cancelled SSH authentication.")
+                    }
                 }
             }
             s.auth_dialog = AuthDialog {}
@@ -588,6 +600,7 @@ priv fn drain_worker_events(
             .HostUpdated { host, conn, detail } => {
                 s.set_host_state(host.clone(), conn, move detail)
                 if conn is .Connected {
+                    s.authenticating_hosts.retain { h => h != host }
                     if s.auth_dialog.open && s.auth_dialog.host == host {
                         if s.auth_dialog.save_keychain && !s.auth_dialog.pending_keychain_pw.is_empty() {
                             let secret = std.bytes.of_str(s.auth_dialog.pending_keychain_pw)
@@ -597,17 +610,61 @@ priv fn drain_worker_events(
                     }
                     tried_keychain_hosts.retain { h => h != host }
                     dec_jobs(mut s)
+                    // Replay EVERY pending repo queued behind this host's authentication (e.g., Pull All / Push All)!
+                    let to_retry = s.take_pending_retries_for_host(host)
+                    for pj in move to_retry {
+                        if s.find_repo_index(pj.repo_id) is .Some(ix) {
+                            // Clear any stale Idle/phase before re-queuing
+                            s.repos[ix].op = .Idle
+                            match pj.action {
+                                .Pull => queue_pull_index(mut s, ix, req_sink)
+                                .Push => queue_push_index(mut s, ix, req_sink)
+                                .PreviewPull => queue_preview_index(mut s, ix, true, req_sink)
+                                .PreviewPush => queue_preview_index(mut s, ix, false, req_sink)
+                                _ => ()
+                            }
+                        }
+                    }
                 } else if conn is .Disconnected | .Error {
+                    s.authenticating_hosts.retain { h => h != host }
                     if s.auth_dialog.open && s.auth_dialog.host == host && s.auth_dialog.submitting {
                         s.auth_dialog.submitting = false
                         s.auth_dialog.pending_keychain_pw = ""
                         s.auth_dialog.error = s.host_detail(host)
+                    } else if !(s.auth_dialog.open && s.auth_dialog.host == host) {
+                        let dropped = s.take_pending_retries_for_host(host)
+                        for pj in move dropped {
+                            if s.find_repo_index(pj.repo_id) is .Some(ix) {
+                                s.repos[ix].op = .Idle
+                                s.repos[ix].op_detail = ""
+                                if conn is .Error {
+                                    s.repos[ix].push_log(.Err, "[ERROR] ${s.host_detail(host)}")
+                                }
+                            }
+                        }
                     }
                     dec_jobs(mut s)
                 }
             }
             .AuthNeeded { host, reason, retry_repo_id, retry_action } => {
                 dec_jobs(mut s)
+                // Always record this repo in the host's retry queue so Pull All / Push All never drops siblings!
+                s.enqueue_pending_retry(host, retry_repo_id, retry_action)
+
+                // If another repo on the same host already started Keychain auth or opened the password dialog,
+                // wait for that single authentication to finish instead of clobbering or opening a duplicate prompt!
+                let auth_in_flight = s.authenticating_hosts.contains(host)
+                let dialog_for_host = s.auth_dialog.open && s.auth_dialog.host == host
+                if auth_in_flight && !dialog_for_host {
+                    // Keychain auth is already running on the worker for this host;
+                    // if this AuthNeeded is from that Keychain attempt failing, `submitting` / `tried_kc` handles it below.
+                    let is_keychain_fail = reason.contains("Authentication failed")
+                    if !is_keychain_fail {
+                        continue
+                    }
+                    s.authenticating_hosts.retain { h => h != host }
+                }
+
                 // Try macOS Keychain automatically once before showing password dialog!
                 let already_tried = tried_keychain_hosts.contains(host)
                 if !already_tried && !s.auth_dialog.open {
@@ -626,6 +683,9 @@ priv fn drain_worker_events(
                         .Err(_) => .None
                     }
                     if move kc_pw is .Some(pw) {
+                        if !s.authenticating_hosts.contains(host) {
+                            s.authenticating_hosts.push(host.clone())
+                        }
                         s.set_host_state(host.clone(), .Connecting, "Authenticating via Keychain...")
                         s.active_jobs += 1u64
                         let _ = req_sink.try_send(.ConnectHost {
@@ -638,9 +698,11 @@ priv fn drain_worker_events(
                     }
                 }
 
-                // Otherwise open/update the SSH password dialog.
-                let was_open = s.auth_dialog.open && s.auth_dialog.host == host
-                if was_open {
+                // Otherwise open/update the SSH password dialog (only if not already waiting on user input for this host).
+                if dialog_for_host && !s.auth_dialog.submitting {
+                    continue
+                }
+                if dialog_for_host {
                     s.auth_dialog.submitting = false
                     s.auth_dialog.pending_keychain_pw = ""
                     s.auth_dialog.error = reason
@@ -660,14 +722,17 @@ priv fn drain_worker_events(
             }
             .HostConnectedForRetry { host, retry_repo_id, retry_action } => {
                 let _ = s.toasts.push(.Success, "SSH connected", host, 2500u32, true)
+                // Any remaining retry not already drained by HostUpdated(.Connected)
                 if !retry_repo_id.is_empty() {
                     if s.find_repo_index(retry_repo_id) is .Some(ix) {
-                        match retry_action {
-                            .Pull => queue_pull_index(mut s, ix, req_sink)
-                            .Push => queue_push_index(mut s, ix, req_sink)
-                            .PreviewPull => queue_preview_index(mut s, ix, true, req_sink)
-                            .PreviewPush => queue_preview_index(mut s, ix, false, req_sink)
-                            _ => ()
+                        if !s.repos[ix].is_busy() {
+                            match retry_action {
+                                .Pull => queue_pull_index(mut s, ix, req_sink)
+                                .Push => queue_push_index(mut s, ix, req_sink)
+                                .PreviewPull => queue_preview_index(mut s, ix, true, req_sink)
+                                .PreviewPush => queue_preview_index(mut s, ix, false, req_sink)
+                                _ => ()
+                            }
                         }
                     }
                 }

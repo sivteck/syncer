@@ -52,6 +52,8 @@ pub struct AppState {
     auth_dialog: AuthDialog = AuthDialog {}
     confirm_delete: bool = false
     toasts: ui.kit.ToastQueue = ui.kit.ToastQueue.new()
+    pending_retries: Vec<PendingJob> = []
+    authenticating_hosts: Vec<str> = []
     drag_repo_id: str = ""
     drag_from_ix: u64 = 0u64
     drag_target_ix: u64 = 0u64
@@ -211,7 +213,7 @@ pub fn AppState.sync_hosts_from_repos(mut s: AppState) {
 }
 
 pub fn AppState.any_busy(s: AppState) -> bool {
-    if s.active_jobs > 0u64 || s.auth_dialog.submitting {
+    if s.active_jobs > 0u64 || s.auth_dialog.submitting || !s.pending_retries.is_empty() || !s.authenticating_hosts.is_empty() {
         return true
     }
     for r in s.repos {
@@ -225,6 +227,33 @@ pub fn AppState.any_busy(s: AppState) -> bool {
         }
     }
     false
+}
+
+pub fn AppState.enqueue_pending_retry(mut s: AppState, host: str, repo_id: str, action: PendingAction) {
+    if repo_id.is_empty() || (action is .None | .ConnectOnly) {
+        return
+    }
+    for pj in s.pending_retries {
+        if pj.host == host && pj.repo_id == repo_id && pj.action == action {
+            return
+        }
+    }
+    s.pending_retries.push(PendingJob { host: host.clone(), repo_id: repo_id.clone(), action })
+}
+
+pub fn AppState.take_pending_retries_for_host(mut s: AppState, host: str) -> Vec<PendingJob> {
+    let matched: Vec<PendingJob> = []
+    let kept: Vec<PendingJob> = []
+    let old = std.mem.replace(mut s.pending_retries, [])
+    for pj in move old {
+        if pj.host == host {
+            matched.push(move pj)
+        } else {
+            kept.push(move pj)
+        }
+    }
+    s.pending_retries = move kept
+    matched
 }
 
 pub fn AppState.dirty_repo_count(s: AppState) -> u64 {
