@@ -1,0 +1,581 @@
+namespace syncer
+
+pub struct Palette {
+    is_dark: bool
+    canvas: ui.Color
+    sidebar: ui.Color
+    card: ui.Color
+    card_elevated: ui.Color
+    surface_inset: ui.Color
+    row_hover: ui.Color
+    row_pressed: ui.Color
+    selected_bg: ui.Color
+    selected_border: ui.Color
+    tab_active: ui.Color
+    border: ui.Color
+    border_subtle: ui.Color
+    border_hover: ui.Color
+    text: ui.Color
+    text_secondary: ui.Color
+    text_muted: ui.Color
+    accent: ui.Color
+    accent_soft: ui.Color
+    pull_top: ui.Color
+    pull_bot: ui.Color
+    pull_hover: ui.Color
+    pull_pressed: ui.Color
+    pull_soft: ui.Color
+    pull_ink: ui.Color
+    push_top: ui.Color
+    push_bot: ui.Color
+    push_hover: ui.Color
+    push_pressed: ui.Color
+    push_soft: ui.Color
+    push_ink: ui.Color
+    warn_soft: ui.Color
+    warn_ink: ui.Color
+    danger_soft: ui.Color
+    danger_ink: ui.Color
+    danger_top: ui.Color
+    danger_bot: ui.Color
+    mono_bg: ui.Color
+    mono_hdr: ui.Color
+    on_solid: ui.Color
+    kbd_on_solid: ui.Color
+    shadow_alpha: f32
+}
+
+pub fn palette(theme: ui.tokens.Theme) -> Palette {
+    match theme {
+        .Dark => Palette {
+            is_dark: true
+            canvas: ui.Color.from_rgb(0x0c0d10u32, 1.0)
+            sidebar: ui.Color.from_rgb(0x111216u32, 1.0)
+            card: ui.Color.from_rgb(0x16181eu32, 1.0)
+            card_elevated: ui.Color.from_rgb(0x1c1f26u32, 1.0)
+            surface_inset: ui.Color.from_rgb(0x121419u32, 1.0)
+            row_hover: ui.Color.from_rgb(0xffffffu32, 0.045)
+            row_pressed: ui.Color.from_rgb(0xffffffu32, 0.075)
+            selected_bg: ui.Color.from_rgb(0xffffffu32, 0.07)
+            selected_border: ui.Color.from_rgb(0xffffffu32, 0.13)
+            tab_active: ui.Color.from_rgb(0x252832u32, 1.0)
+            border: ui.Color.from_rgb(0xffffffu32, 0.09)
+            border_subtle: ui.Color.from_rgb(0xffffffu32, 0.055)
+            border_hover: ui.Color.from_rgb(0xffffffu32, 0.16)
+            text: ui.Color.from_rgb(0xf4f5f7u32, 1.0)
+            text_secondary: ui.Color.from_rgb(0xa4aab8u32, 1.0)
+            text_muted: ui.Color.from_rgb(0x6c7280u32, 1.0)
+            accent: ui.Color.from_rgb(0x5b8efau32, 1.0)
+            accent_soft: ui.Color.from_rgb(0x5b8efau32, 0.14)
+            pull_top: ui.Color.from_rgb(0x149f7au32, 1.0)
+            pull_bot: ui.Color.from_rgb(0x0d7c5fu32, 1.0)
+            pull_hover: ui.Color.from_rgb(0x17b088u32, 1.0)
+            pull_pressed: ui.Color.from_rgb(0x0b6b52u32, 1.0)
+            pull_soft: ui.Color.from_rgb(0x10b981u32, 0.13)
+            pull_ink: ui.Color.from_rgb(0x34d399u32, 1.0)
+            push_top: ui.Color.from_rgb(0x3d74f4u32, 1.0)
+            push_bot: ui.Color.from_rgb(0x285bd4u32, 1.0)
+            push_hover: ui.Color.from_rgb(0x4b82ffu32, 1.0)
+            push_pressed: ui.Color.from_rgb(0x1f4ec2u32, 1.0)
+            push_soft: ui.Color.from_rgb(0x3b82f6u32, 0.14)
+            push_ink: ui.Color.from_rgb(0x60a5fau32, 1.0)
+            warn_soft: ui.Color.from_rgb(0xf59e0bu32, 0.13)
+            warn_ink: ui.Color.from_rgb(0xfbbf24u32, 1.0)
+            danger_soft: ui.Color.from_rgb(0xf43f5eu32, 0.13)
+            danger_ink: ui.Color.from_rgb(0xfb7185u32, 1.0)
+            danger_top: ui.Color.from_rgb(0xe11d48u32, 1.0)
+            danger_bot: ui.Color.from_rgb(0xbe123cu32, 1.0)
+            mono_bg: ui.Color.from_rgb(0x090a0du32, 1.0)
+            mono_hdr: ui.Color.from_rgb(0x121419u32, 1.0)
+            on_solid: ui.Color.from_rgb(0xffffffu32, 1.0)
+            kbd_on_solid: ui.Color.from_rgb(0x000000u32, 0.22)
+            shadow_alpha: 0.28
+        }
+        .Light => Palette {
+            is_dark: false
+            canvas: ui.Color.from_rgb(0xf5f6f8u32, 1.0)
+            sidebar: ui.Color.from_rgb(0xecedf1u32, 1.0)
+            card: ui.Color.from_rgb(0xffffffu32, 1.0)
+            card_elevated: ui.Color.from_rgb(0xf8f9fbu32, 1.0)
+            surface_inset: ui.Color.from_rgb(0xe8eaefu32, 1.0)
+            row_hover: ui.Color.from_rgb(0x000000u32, 0.04)
+            row_pressed: ui.Color.from_rgb(0x000000u32, 0.07)
+            selected_bg: ui.Color.from_rgb(0xffffffu32, 0.92)
+            selected_border: ui.Color.from_rgb(0x000000u32, 0.09)
+            tab_active: ui.Color.from_rgb(0xffffffu32, 1.0)
+            border: ui.Color.from_rgb(0x000000u32, 0.09)
+            border_subtle: ui.Color.from_rgb(0x000000u32, 0.055)
+            border_hover: ui.Color.from_rgb(0x000000u32, 0.16)
+            text: ui.Color.from_rgb(0x111318u32, 1.0)
+            text_secondary: ui.Color.from_rgb(0x4b5162u32, 1.0)
+            text_muted: ui.Color.from_rgb(0x73798bu32, 1.0)
+            accent: ui.Color.from_rgb(0x2563ebu32, 1.0)
+            accent_soft: ui.Color.from_rgb(0x2563ebu32, 0.10)
+            pull_top: ui.Color.from_rgb(0x109972u32, 1.0)
+            pull_bot: ui.Color.from_rgb(0x0b7e5du32, 1.0)
+            pull_hover: ui.Color.from_rgb(0x0e8b67u32, 1.0)
+            pull_pressed: ui.Color.from_rgb(0x086c4fu32, 1.0)
+            pull_soft: ui.Color.from_rgb(0x059669u32, 0.11)
+            pull_ink: ui.Color.from_rgb(0x047857u32, 1.0)
+            push_top: ui.Color.from_rgb(0x326aeau32, 1.0)
+            push_bot: ui.Color.from_rgb(0x2255d1u32, 1.0)
+            push_hover: ui.Color.from_rgb(0x275edcu32, 1.0)
+            push_pressed: ui.Color.from_rgb(0x1c48b8u32, 1.0)
+            push_soft: ui.Color.from_rgb(0x2563ebu32, 0.10)
+            push_ink: ui.Color.from_rgb(0x1d4ed8u32, 1.0)
+            warn_soft: ui.Color.from_rgb(0xd97706u32, 0.11)
+            warn_ink: ui.Color.from_rgb(0xb45309u32, 1.0)
+            danger_soft: ui.Color.from_rgb(0xe11d48u32, 0.10)
+            danger_ink: ui.Color.from_rgb(0xbe123cu32, 1.0)
+            danger_top: ui.Color.from_rgb(0xe11d48u32, 1.0)
+            danger_bot: ui.Color.from_rgb(0xbe123cu32, 1.0)
+            mono_bg: ui.Color.from_rgb(0xf8f9fbu32, 1.0)
+            mono_hdr: ui.Color.from_rgb(0xf1f3f6u32, 1.0)
+            on_solid: ui.Color.from_rgb(0xffffffu32, 1.0)
+            kbd_on_solid: ui.Color.from_rgb(0x000000u32, 0.16)
+            shadow_alpha: 0.08
+        }
+    }
+}
+
+pub fn split_head_commit(head: str) -> (str, str) {
+    let trimmed = head.trim()
+    if trimmed.is_empty() || trimmed.starts_with("(") {
+        return ("", trimmed)
+    }
+    let pos = try { trimmed.find(" ")? } catch { NotFound => return (trimmed, "") }
+    if pos == 0u64 || pos > 12u64 {
+        return ("", trimmed)
+    }
+    let sha: view str = trimmed[0u64..pos]
+    let rest: view str = trimmed[(pos + 1u64)..trimmed.len()]
+    (sha.to_owned(), rest.trim())
+}
+
+priv fn draw_symbol<Msg>(mut v: ui.View<Msg>, key: str, sym: str, box_pt: f32, pt: f32, weight: u8, color: ui.Color) {
+    v.system_symbol(key, sym, box_pt, pt, weight, .Color { color })
+    v.decorative()
+}
+
+priv fn draw_status_dot<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color, size: f32) {
+    let st = v.style(ui.Style {
+        bg: .Some(color)
+        corners: .Circle
+    })
+    v.rect(key, ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size } })
+}
+
+priv fn draw_glow_dot<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color, active: bool) {
+    if active {
+        let halo_st = v.style(ui.Style {
+            bg: .Some(color.with_alpha(0.24))
+            corners: .Circle
+        })
+        v.row(key, ui.Box { style: halo_st, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }, |mut v| {
+            draw_status_dot(mut v, "core", color, 7.0)
+        })
+    } else {
+        v.row(key, ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }, |mut v| {
+            draw_status_dot(mut v, "core", color, 7.0)
+        })
+    }
+}
+
+priv fn draw_section_label<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+        color: .Some(p.text_muted)
+        text_trim: .Cap
+    })
+    v.text(key, label, st)
+}
+
+priv fn draw_status_badge<Msg>(mut v: ui.View<Msg>, key: str, label: str, bg: ui.Color, fg: ui.Color, dot: bool) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        corners: .Capsule
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+        if dot {
+            draw_status_dot(mut v, "d", fg, 5.5)
+        }
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+            color: .Some(fg)
+            text_trim: .Cap
+        })
+        v.text("lbl", label, tst)
+    })
+}
+
+priv fn draw_branch_chip<Msg>(mut v: ui.View<Msg>, key: str, branch: str, p: Palette, compact: bool) {
+    let pad = if compact { ui.Insets.xy(6.0, 3.0) } else { ui.Insets.xy(8.0, 4.0) }
+    let st = v.style(ui.Style {
+        bg: .Some(p.card_elevated)
+        border_w: 1.0
+        border: .Some(p.border_subtle)
+        corners: .Squircle
+        radius: 6.0
+        pad
+    })
+    let pt = if compact { 10.5 } else { 11.5 }
+    let icon_pt = if compact { 10.0 } else { 11.0 }
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 4.5, align: .Center }, |mut v| {
+        draw_symbol(mut v, "ico", "arrow.triangle.branch", icon_pt + 2.0, icon_pt, 1u8, p.text_muted)
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(pt, ui.FACE_MONO)
+            color: .Some(p.text_secondary)
+            text_trim: .Cap
+        })
+        v.text("txt", branch, tst)
+    })
+}
+
+priv fn draw_toolbar_btn<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    label: str,
+    p: Palette,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let st = if disabled {
+        v.style(ui.Style {
+            bg: .Some(p.card)
+            border_w: 1.0
+            border: .Some(p.border_subtle)
+            corners: .Squircle
+            radius: 7.5
+            pad: ui.Insets.xy(10.0, 0.0)
+            opacity: 0.42
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(p.card)
+            hover_bg: .Some(p.card_elevated)
+            pressed_bg: .Some(p.row_pressed)
+            border_w: 1.0
+            border: .Some(p.border)
+            hover_border: .Some(p.border_hover)
+            corners: .Squircle
+            radius: 7.5
+            pad: ui.Insets.xy(10.0, 0.0)
+        })
+    }
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, justify: .Center }, |mut v| {
+        if !disabled {
+            v.on_click(move msg)
+        } else {
+            let _ = move msg
+        }
+        if !symbol.is_empty() {
+            draw_symbol(mut v, "ico", symbol, 13.0, 11.5, 1u8, p.text_secondary)
+        }
+        if !label.is_empty() {
+            let tst = v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+                color: .Some(p.text)
+                text_trim: .Cap
+            })
+            v.text("lbl", label, tst)
+        }
+    })
+}
+
+priv fn draw_ghost_btn<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    label: str,
+    p: Palette,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let st = if disabled {
+        v.style(ui.Style {
+            corners: .Squircle
+            radius: 6.5
+            pad: ui.Insets.xy(7.0, 0.0)
+            opacity: 0.4
+        })
+    } else {
+        v.style(ui.Style {
+            hover_bg: .Some(p.row_hover)
+            pressed_bg: .Some(p.row_pressed)
+            corners: .Squircle
+            radius: 6.5
+            pad: ui.Insets.xy(7.0, 0.0)
+        })
+    }
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 26.0 }, gap: 5.0, align: .Center, justify: .Center }, |mut v| {
+        if !disabled {
+            v.on_click(move msg)
+        } else {
+            let _ = move msg
+        }
+        if !symbol.is_empty() {
+            draw_symbol(mut v, "ico", symbol, 12.5, 11.0, 1u8, p.text_secondary)
+        }
+        if !label.is_empty() {
+            let tst = v.style(ui.Style {
+                font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+                color: .Some(p.text_secondary)
+                hover_color: .Some(p.text)
+                inherit_hover: true
+                text_trim: .Cap
+            })
+            v.text("lbl", label, tst)
+        }
+    })
+}
+
+priv fn draw_sync_action_btn<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    label: str,
+    shortcut: str,
+    grad_top: ui.Color,
+    grad_bot: ui.Color,
+    hover_bg: ui.Color,
+    pressed_bg: ui.Color,
+    p: Palette,
+    disabled: bool,
+    busy: bool,
+    move msg: Msg,
+) {
+    let st = if disabled {
+        v.style(ui.Style {
+            bg: .Some(grad_bot)
+            corners: .Squircle
+            radius: 10.0
+            pad: ui.Insets.xy(14.0, 0.0)
+            opacity: 0.36
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(grad_top)
+            hover_bg: .Some(hover_bg)
+            pressed_bg: .Some(pressed_bg)
+            gradient: .Some(ui.Gradient { from: grad_top, to: grad_bot, vertical: true, rim_alpha: 0.22 })
+            corners: .Squircle
+            radius: 10.0
+            pad: ui.Insets.xy(14.0, 0.0)
+            shadow_blur: 12.0
+            shadow_dy: 3.0
+            shadow_alpha: p.shadow_alpha
+        })
+    }
+
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 42.0 }, gap: 10.0, align: .Center, justify: .SpaceBetween }, |mut v| {
+        if !disabled {
+            v.on_click(move msg)
+        } else {
+            let _ = move msg
+        }
+
+        v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            if busy {
+                ui.kit.spinner(mut v, "sp", 14.0, p.on_solid)
+            } else {
+                draw_symbol(mut v, "ico", symbol, 16.0, 14.5, 2u8, p.on_solid)
+            }
+            let tst = v.style(ui.Style {
+                font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+                color: .Some(p.on_solid)
+                text_trim: .Cap
+            })
+            v.text("lbl", label, tst)
+        })
+
+        if !shortcut.is_empty() && !busy {
+            let kbd_st = v.style(ui.Style {
+                bg: .Some(p.kbd_on_solid)
+                corners: .Squircle
+                radius: 5.0
+                pad: ui.Insets.xy(6.0, 3.5)
+            })
+            v.row("kbd", ui.Box { style: kbd_st, w: .Hug, h: .Hug, align: .Center }, |mut v| {
+                let kst = v.style(ui.Style {
+                    font: ui.Font.sized(10.5, ui.FACE_MEDIUM)
+                    color: .Some(p.on_solid.with_alpha(0.88))
+                    text_trim: .Cap
+                })
+                v.text("k", shortcut, kst)
+            })
+        }
+    })
+}
+
+priv fn draw_batch_btn<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    label: str,
+    icon_color: ui.Color,
+    p: Palette,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let st = if disabled {
+        v.style(ui.Style {
+            bg: .Some(p.card)
+            border_w: 1.0
+            border: .Some(p.border_subtle)
+            corners: .Squircle
+            radius: 8.0
+            pad: ui.Insets.xy(10.0, 0.0)
+            opacity: 0.42
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(p.card)
+            hover_bg: .Some(p.card_elevated)
+            pressed_bg: .Some(p.row_pressed)
+            border_w: 1.0
+            border: .Some(p.border)
+            hover_border: .Some(p.border_hover)
+            corners: .Squircle
+            radius: 8.0
+            pad: ui.Insets.xy(10.0, 0.0)
+        })
+    }
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center, justify: .Center }, |mut v| {
+        if !disabled {
+            v.on_click(move msg)
+        } else {
+            let _ = move msg
+        }
+        draw_symbol(mut v, "ico", symbol, 13.0, 11.5, 2u8, icon_color)
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+            color: .Some(p.text)
+            text_trim: .Cap
+        })
+        v.text("lbl", label, tst)
+    })
+}
+
+priv fn draw_solid_btn<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    top: ui.Color,
+    bot: ui.Color,
+    p: Palette,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let st = if disabled {
+        v.style(ui.Style {
+            bg: .Some(bot)
+            corners: .Squircle
+            radius: 8.0
+            pad: ui.Insets.xy(14.0, 0.0)
+            opacity: 0.4
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(top)
+            hover_bg: .Some(top)
+            pressed_bg: .Some(bot)
+            gradient: .Some(ui.Gradient { from: top, to: bot, vertical: true, rim_alpha: 0.2 })
+            corners: .Squircle
+            radius: 8.0
+            pad: ui.Insets.xy(14.0, 0.0)
+        })
+    }
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }, |mut v| {
+        if !disabled {
+            v.on_click(move msg)
+        } else {
+            let _ = move msg
+        }
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+            color: .Some(p.on_solid)
+            text_trim: .Cap
+        })
+        v.text("lbl", label, tst)
+    })
+}
+
+priv fn draw_segmented_tabs(
+    mut v: ui.View<Msg>,
+    key: str,
+    active: DetailTab,
+    dirty_count: u64,
+    p: Palette,
+) {
+    let track_st = v.style(ui.Style {
+        bg: .Some(p.surface_inset)
+        border_w: 1.0
+        border: .Some(p.border_subtle)
+        corners: .Squircle
+        radius: 9.0
+        pad: ui.Insets.all(3.0)
+    })
+    let changes_lbl = if dirty_count > 0u64 {
+        "Working Tree ($dirty_count)"
+    } else {
+        "Working Tree"
+    }
+
+    v.row(key, ui.Box { style: track_st, w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
+        draw_tab_item(mut v, "t_act", "terminal", "Activity Log", active is .Activity, p, Msg.SelectTab { idx: 0u64 })
+        draw_tab_item(mut v, "t_wt", "doc.text", changes_lbl, active is .Changes, p, Msg.SelectTab { idx: 1u64 })
+        draw_tab_item(mut v, "t_inf", "info.circle", "Info", active is .Info, p, Msg.SelectTab { idx: 2u64 })
+    })
+}
+
+priv fn draw_tab_item(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    label: str,
+    selected: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let st = if selected {
+        v.style(ui.Style {
+            bg: .Some(p.tab_active)
+            border_w: 1.0
+            border: .Some(p.border)
+            corners: .Squircle
+            radius: 6.5
+            pad: ui.Insets.xy(11.0, 0.0)
+            shadow_blur: 4.0
+            shadow_dy: 1.0
+            shadow_alpha: if p.is_dark { 0.25 } else { 0.06 }
+        })
+    } else {
+        v.style(ui.Style {
+            hover_bg: .Some(p.row_hover)
+            corners: .Squircle
+            radius: 6.5
+            pad: ui.Insets.xy(11.0, 0.0)
+        })
+    }
+    let ink = if selected { p.text } else { p.text_muted }
+    let ico_ink = if selected { p.text_secondary } else { p.text_muted }
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }, |mut v| {
+        v.on_click(move msg)
+        draw_symbol(mut v, "ico", symbol, 13.0, 11.5, if selected { 2u8 } else { 0u8 }, ico_ink)
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(12.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+            color: .Some(ink)
+            hover_color: .Some(p.text)
+            inherit_hover: true
+            text_trim: .Cap
+        })
+        v.text("lbl", label, tst)
+    })
+}
+
+priv fn draw_hairline<Msg>(mut v: ui.View<Msg>, key: str, p: Palette) {
+    let st = v.style(ui.Style { bg: .Some(p.border_subtle) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+}

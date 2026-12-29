@@ -1,0 +1,439 @@
+namespace syncer
+
+pub fn run_worker(
+    req_ch: std.sync.Channel<WorkerReq>,
+    res_sink: std.sync.Sink<WorkerEvent>,
+    pid: u32,
+    self_exe: str,
+    base_env: Vec<str>,
+) needs { std.sys.Process, std.sys.Fs } {
+    let active_hosts: Vec<str> = []
+
+    loop {
+        let req = try { req_ch.recv()? } catch {
+            std.sync.ChannelClosed => break
+        }
+        match move req {
+            .Shutdown => break
+            .CheckHost { host } => {
+                let sock = ssh_socket_path(pid, host)
+                if ssh_check_alive(host, sock) {
+                    track_host(mut active_hosts, host)
+                    emit(res_sink, .HostUpdated { host, conn: .Connected, detail: "ControlMaster session active" })
+                } else {
+                    emit(res_sink, .HostUpdated { host, conn: .Disconnected, detail: "Not connected" })
+                }
+            }
+            .ConnectHost { host, password, retry_repo_id, retry_action } => {
+                emit(res_sink, .HostUpdated { host: host.clone(), conn: .Connecting, detail: "Connecting to $host..." })
+                let sock = ssh_socket_path(pid, host)
+                match ssh_connect(host, sock, password, self_exe, base_env.view_of()) {
+                    .Connected { .. } => {
+                        track_host(mut active_hosts, host)
+                        emit(res_sink, .HostUpdated {
+                            host: host.clone()
+                            conn: .Connected
+                            detail: "Connected (10m ControlPersist)"
+                        })
+                        if !(retry_action is .None) {
+                            emit(res_sink, .HostConnectedForRetry { host, retry_repo_id, retry_action })
+                        }
+                    }
+                    .NeedsAuth { reason } => {
+                        emit(res_sink, .HostUpdated { host: host.clone(), conn: .AuthRequired, detail: "Password required" })
+                        emit(res_sink, .AuthNeeded { host, reason, retry_repo_id, retry_action })
+                    }
+                    .Failed { error } => {
+                        emit(res_sink, .HostUpdated { host: host.clone(), conn: .Error, detail: error.clone() })
+                        if !retry_repo_id.is_empty() {
+                            emit(res_sink, .RepoLog { repo_id: retry_repo_id.clone(), level: .Err, text: "[ERROR] $error" })
+                            let st = RepoStatus {}
+                            let op = match retry_action {
+                                .Pull => RepoOp.Pulling
+                                .Push => RepoOp.Pushing
+                                _ => RepoOp.Idle
+                            }
+                            emit(res_sink, .RepoOpFinished {
+                                repo_id: retry_repo_id
+                                op
+                                ok: false
+                                warn_only: false
+                                summary: "SSH connection failed"
+                                error
+                                status: st
+                            })
+                        }
+                    }
+                }
+            }
+            .DisconnectHost { host } => {
+                let sock = ssh_socket_path(pid, host)
+                ssh_disconnect(host, sock)
+                untrack_host(mut active_hosts, host)
+                emit(res_sink, .HostUpdated { host, conn: .Disconnected, detail: "Disconnected" })
+            }
+            .RefreshRepo { repo_id, local_repo } => {
+                emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Refreshing, detail: "Checking local git status..." })
+                let st = inspect_local_status(local_repo)
+                emit(res_sink, .RepoStatusReady { repo_id, status: st })
+            }
+            .PullRepo { repo_id, name, remote_host, remote_repo, local_repo } => {
+                let target = RepoConfig { id: repo_id, name, remote_host, remote_repo, local_repo }
+                handle_pull(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), target)
+            }
+            .PushRepo { repo_id, name, remote_host, remote_repo, local_repo } => {
+                let target = RepoConfig { id: repo_id, name, remote_host, remote_repo, local_repo }
+                handle_push(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), target)
+            }
+        }
+    }
+
+    // Cleanly tear down all active SSH ControlMaster sessions on shutdown.
+    for h in active_hosts {
+        let sock = ssh_socket_path(pid, h)
+        ssh_disconnect(h, sock)
+    }
+}
+
+priv fn emit(sink: std.sync.Sink<WorkerEvent>, move ev: WorkerEvent) {
+    let _ = sink.try_send(move ev)
+}
+
+priv fn emit_cmd_logs(sink: std.sync.Sink<WorkerEvent>, repo_id: str, ok: bool, stdout: str, stderr: str) {
+    let level = if ok { LogLevel.Info } else { LogLevel.Err }
+    let lines = format_cmd_output_lines(stdout, stderr)
+    for line in move lines {
+        emit(sink, .RepoLog { repo_id: repo_id.clone(), level, text: move line })
+    }
+}
+
+priv fn track_host(mut hosts: Vec<str>, host: str) {
+    if !hosts.contains(host) {
+        hosts.push(host.clone())
+    }
+}
+
+priv fn untrack_host(mut hosts: Vec<str>, host: str) {
+    hosts.retain { h => h != host }
+}
+
+priv fn ensure_ssh_for_op(
+    res_sink: std.sync.Sink<WorkerEvent>,
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    host: str,
+    repo_id: str,
+    action: PendingAction,
+) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let sock = ssh_socket_path(pid, host)
+    if ssh_check_alive(host, sock) {
+        track_host(mut active_hosts, host)
+        emit(res_sink, .HostUpdated { host: host.clone(), conn: .Connected, detail: "ControlMaster session active" })
+        return .Some(sock)
+    }
+
+    emit(res_sink, .HostUpdated { host: host.clone(), conn: .Connecting, detail: "Connecting to $host..." })
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Info, text: "Connecting to $host..." })
+
+    match ssh_connect(host, sock, .None, self_exe, base_env) {
+        .Connected { sock: s } => {
+            track_host(mut active_hosts, host)
+            emit(res_sink, .HostUpdated { host: host.clone(), conn: .Connected, detail: "Connected (10m ControlPersist)" })
+            .Some(s)
+        }
+        .NeedsAuth { reason } => {
+            emit(res_sink, .HostUpdated { host: host.clone(), conn: .AuthRequired, detail: "Password required" })
+            emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Warn, text: "SSH password required for $host" })
+            emit(res_sink, .AuthNeeded { host: host.clone(), reason, retry_repo_id: repo_id.clone(), retry_action: action })
+            .None
+        }
+        .Failed { error } => {
+            emit(res_sink, .HostUpdated { host: host.clone(), conn: .Error, detail: error.clone() })
+            emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $error" })
+            let op = match action {
+                .Pull => RepoOp.Pulling
+                .Push => RepoOp.Pushing
+                _ => RepoOp.Idle
+            }
+            emit(res_sink, .RepoOpFinished {
+                repo_id: repo_id.clone()
+                op
+                ok: false
+                warn_only: false
+                summary: "SSH connection failed"
+                error
+                status: RepoStatus {}
+            })
+            .None
+        }
+    }
+}
+
+priv fn handle_pull(
+    res_sink: std.sync.Sink<WorkerEvent>,
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    target: RepoConfig,
+) needs { std.sys.Process, std.sys.Fs } {
+    let repo_id = target.id.clone()
+    let name = target.name.clone()
+    let remote_host = target.remote_host.clone()
+    let remote_repo = target.remote_repo.clone()
+    let local_repo = target.local_repo.clone()
+
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Checking local repository..." })
+
+    let remote_url = "ssh://${remote_host}${remote_repo}"
+    let parent_opt: Option<str> = try { .Some(std.path.parent(local_repo)?) } catch { NotFound => .None }
+    if parent_opt is .Some(parent_dir) {
+        if !parent_dir.is_empty() {
+            try {
+                std.sys.Fs.make_dir_all(parent_dir)?
+            } catch {
+                std.sys.IoError { path, kind } => {
+                    let err = "Could not create parent directory $path: ${kind.message()}"
+                    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+                    let st = inspect_local_status(local_repo)
+                    emit(res_sink, .RepoOpFinished {
+                        repo_id: repo_id.clone(), op: .Pulling, ok: false, warn_only: false, summary: "Pull failed", error: err, status: st
+                    })
+                    return
+                }
+            }
+        }
+    }
+
+    // Check dirty state BEFORE even connecting if repo already exists locally!
+    let pre = inspect_local_status(local_repo)
+    if pre.cloned && pre.dirty_count > 0u64 {
+        let warn_msg = "$local_repo has ${pre.dirty_count} local edit(s); skipping pull to avoid clobbering."
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Step, text: "==> Pulling $name (Linux -> Mac)" })
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Warn, text: "[WARN] $warn_msg" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone()
+            op: .Pulling
+            ok: true
+            warn_only: true
+            summary: "Skipped pull (${pre.dirty_count} local edits)"
+            error: ""
+            status: pre
+        })
+        return
+    }
+
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Connecting to $remote_host..." })
+    let .Some(sock) = ensure_ssh_for_op(
+        res_sink, mut active_hosts, pid, self_exe, base_env, remote_host, repo_id, .Pull,
+    ) else {
+        // Either waiting for password dialog or already emitted failure.
+        emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Idle, detail: "" })
+        return
+    }
+
+    let ssh_cmd = git_ssh_command(sock)
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Step, text: "==> Pulling $name (Linux -> Mac)" })
+
+    if !pre.cloned {
+        emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Cloning $name from $remote_host..." })
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Info, text: "git clone $remote_url $local_repo" })
+        let clone_res = run_cmd(
+            "git",
+            ["-c", "core.sshCommand=$ssh_cmd", "clone", remote_url.clone(), local_repo.clone()],
+            "",
+            300u64,
+            .None,
+        )
+        emit_cmd_logs(res_sink, repo_id, clone_res.ok, clone_res.stdout, clone_res.stderr)
+        let post = inspect_local_status(local_repo)
+        if !clone_res.ok {
+            let err = first_error_line(clone_res.stderr, clone_res.stdout, "git clone failed (exit ${clone_res.code})")
+            emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+            emit(res_sink, .RepoOpFinished {
+                repo_id: repo_id.clone(), op: .Pulling, ok: false, warn_only: false, summary: "Clone failed", error: err, status: post
+            })
+            return
+        }
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Ok, text: "HEAD: ${post.head_short}" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone()
+            op: .Pulling
+            ok: true
+            warn_only: false
+            summary: "Cloned $name (${post.branch})"
+            error: ""
+            status: post
+        })
+        return
+    }
+
+    let branch = if pre.detached || pre.branch.is_empty() { "main" } else { pre.branch.clone() }
+    if pre.is_shallow {
+        emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Unshallowing & fetching $branch..." })
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Info, text: "Converting existing shallow clone to full history..." })
+        let fetch_res = run_cmd(
+            "git",
+            ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "fetch", "--unshallow", remote_url.clone(), branch.clone()],
+            "",
+            180u64,
+            .None,
+        )
+        emit_cmd_logs(res_sink, repo_id, fetch_res.ok, fetch_res.stdout, fetch_res.stderr)
+        if !fetch_res.ok {
+            let err = first_error_line(fetch_res.stderr, fetch_res.stdout, "git fetch --unshallow failed")
+            let post = inspect_local_status(local_repo)
+            emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+            emit(res_sink, .RepoOpFinished {
+                repo_id: repo_id.clone(), op: .Pulling, ok: false, warn_only: false, summary: "Fetch failed", error: err, status: post
+            })
+            return
+        }
+    } else {
+        emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Fetching $branch from Linux..." })
+        let fetch_res = run_cmd(
+            "git",
+            ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "fetch", remote_url.clone(), branch.clone()],
+            "",
+            120u64,
+            .None,
+        )
+        emit_cmd_logs(res_sink, repo_id, fetch_res.ok, fetch_res.stdout, fetch_res.stderr)
+        if !fetch_res.ok {
+            let err = first_error_line(fetch_res.stderr, fetch_res.stdout, "git fetch failed")
+            let post = inspect_local_status(local_repo)
+            emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+            emit(res_sink, .RepoOpFinished {
+                repo_id: repo_id.clone(), op: .Pulling, ok: false, warn_only: false, summary: "Fetch failed", error: err, status: post
+            })
+            return
+        }
+    }
+
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Fast-forwarding $branch..." })
+    let merge_res = run_cmd(
+        "git",
+        ["-C", local_repo.clone(), "merge", "--ff-only", "FETCH_HEAD"],
+        "",
+        60u64,
+        .None,
+    )
+    emit_cmd_logs(res_sink, repo_id, merge_res.ok, merge_res.stdout, merge_res.stderr)
+    let post = inspect_local_status(local_repo)
+    if !merge_res.ok {
+        let err = first_error_line(merge_res.stderr, merge_res.stdout, "Fast-forward merge failed (branches diverged)")
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone(), op: .Pulling, ok: false, warn_only: false, summary: "Fast-forward failed", error: err, status: post
+        })
+        return
+    }
+
+    let up_to_date = merge_res.stdout.contains("Already up to date")
+    let summary = if up_to_date {
+        "$name ($branch) already up to date"
+    } else {
+        "Pulled $name ($branch)"
+    }
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Ok, text: "HEAD: ${post.head_short}" })
+    emit(res_sink, .RepoOpFinished {
+        repo_id: repo_id.clone()
+        op: .Pulling
+        ok: true
+        warn_only: false
+        summary
+        error: ""
+        status: post
+    })
+}
+
+priv fn handle_push(
+    res_sink: std.sync.Sink<WorkerEvent>,
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    target: RepoConfig,
+) needs { std.sys.Process, std.sys.Fs } {
+    let repo_id = target.id.clone()
+    let name = target.name.clone()
+    let remote_host = target.remote_host.clone()
+    let remote_repo = target.remote_repo.clone()
+    let local_repo = target.local_repo.clone()
+
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pushing, detail: "Validating local branch & commits..." })
+
+    let pre = inspect_local_status(local_repo)
+    if !pre.cloned || pre.detached || !pre.has_commits || pre.branch.is_empty() {
+        let err = "$name needs a checked-out branch with commits."
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone(), op: .Pushing, ok: false, warn_only: false, summary: "Push blocked", error: err, status: pre
+        })
+        return
+    }
+
+    let branch = pre.branch.clone()
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pushing, detail: "Connecting to $remote_host..." })
+    let .Some(sock) = ensure_ssh_for_op(
+        res_sink, mut active_hosts, pid, self_exe, base_env, remote_host, repo_id, .Push,
+    ) else {
+        emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Idle, detail: "" })
+        return
+    }
+
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Step, text: "==> Pushing committed changes in $name ($branch) (Mac -> Linux)" })
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pushing, detail: "Preparing remote repo on Linux..." })
+
+    let prep_script = build_remote_prep_script(remote_repo, branch)
+    let prep_res = run_cmd(
+        "ssh",
+        ["-o", "ControlMaster=no", "-o", "ControlPath=$sock", remote_host.clone(), prep_script],
+        "",
+        30u64,
+        .None,
+    )
+    emit_cmd_logs(res_sink, repo_id, prep_res.ok, prep_res.stdout, prep_res.stderr)
+    if !prep_res.ok {
+        let err = first_error_line(prep_res.stderr, prep_res.stdout, "Could not prepare remote repo $remote_repo on $remote_host")
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone(), op: .Pushing, ok: false, warn_only: false, summary: "Remote prep failed", error: err, status: pre
+        })
+        return
+    }
+
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pushing, detail: "Pushing $branch to Linux..." })
+    let remote_url = "ssh://${remote_host}${remote_repo}"
+    let ssh_cmd = git_ssh_command(sock)
+    let push_res = run_cmd(
+        "git",
+        ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "push", remote_url, "HEAD:refs/heads/$branch"],
+        "",
+        180u64,
+        .None,
+    )
+    emit_cmd_logs(res_sink, repo_id, push_res.ok, push_res.stdout, push_res.stderr)
+    let post = inspect_local_status(local_repo)
+    if !push_res.ok {
+        let err = first_error_line(push_res.stderr, push_res.stdout, "Failed to push $name")
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone(), op: .Pushing, ok: false, warn_only: false, summary: "Push failed", error: err, status: post
+        })
+        return
+    }
+
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Ok, text: "Pushed $name ($branch) successfully." })
+    emit(res_sink, .RepoOpFinished {
+        repo_id: repo_id.clone()
+        op: .Pushing
+        ok: true
+        warn_only: false
+        summary: "Pushed $name ($branch)"
+        error: ""
+        status: post
+    })
+}

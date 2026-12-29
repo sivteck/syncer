@@ -1,0 +1,688 @@
+namespace syncer
+
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let p = palette(s.theme)
+
+    // Window-wide keyboard shortcuts (isolated automatically while modals/drawers are open!)
+    let cmd_only = ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }
+    let cmd_shift = ui.Mods { cmd: true, shift: true, opt: false, ctrl: false }
+    v.key(.Char { ch: 'r' }, cmd_only, Msg.RefreshSelected)
+    v.key(.Char { ch: 'r' }, cmd_shift, Msg.RefreshAll)
+    v.key(.Down, cmd_only, Msg.PullSelected)
+    v.key(.Up, cmd_only, Msg.PushSelected)
+    v.key(.Char { ch: 'n' }, cmd_only, Msg.OpenAddRepo)
+
+    let root_st = v.style(ui.Style { bg: .Some(p.canvas) })
+    v.stack("app_root", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
+        v.row("split_layout", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+            draw_sidebar(s, p, mut v)
+
+            let div_st = v.style(ui.Style { bg: .Some(p.border) })
+            v.rect("split_sep", ui.Box { style: div_st, w: .Fixed { pt: 1.0 }, h: .Fill })
+
+            draw_detail_pane(s, p, mut v)
+        })
+
+        draw_overlays(s, p, mut v)
+    })
+}
+
+pub fn declare_shell(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let spec = ui.app.WindowSpec {
+        kind: ui.app.WindowKind.Standard {
+            initial_size: ui.Size { w: 980.0, h: 660.0 }
+            initial_origin: .None
+            min: .Some(ui.Size { w: 820.0, h: 520.0 })
+            toolbar: ui.app.Toolbar.Unified { sidebar_w: 272.0 }
+            close: ui.app.ClosePolicy.Close
+            visible: true
+            tabbed: false
+        }
+        theme: s.theme
+        motion: ui.MotionPref.Full
+        screen_share_private: false
+        capacity: 0u64
+    }
+    sh.window_with(ui.app.MAIN, "Syncer", spec)
+    sh.on_quit(Msg.QuitCleanup)
+
+    if !s.started {
+        sh.every("startup", std.time.millis(10i64), Msg.Init)
+    }
+    if s.tray_fd >= 0i32 {
+        sh.fd(s.tray_fd, Msg.PollTray)
+    }
+    if s.any_busy() {
+        sh.every("worker_poll", std.time.millis(50i64), Msg.PollWorker)
+    }
+    if !s.toasts.is_empty() {
+        sh.every("toast_tick", std.time.millis(250i64), Msg.TickToasts)
+    }
+}
+
+pub fn update_app(
+    mut s: AppState,
+    move msg: Msg,
+    mut cmds: ui.Cmds<Msg>,
+    req_sink: std.sync.Sink<WorkerReq>,
+    res_ch: std.sync.Channel<WorkerEvent>,
+    mut tried_keychain_hosts: Vec<str>,
+) needs { std.sys.Fs, ui.desktop.Host, ui.desktop.CredentialHost, TrayHost } {
+    match move msg {
+        .Init => {
+            if !s.started {
+                s.started = true
+                s.tray_fd = TrayHost.install()
+                update_tray_status(s)
+                queue_refresh_all(mut s, req_sink)
+            }
+        }
+        .PollWorker => {
+            drain_worker_events(mut s, req_sink, res_ch, mut tried_keychain_hosts)
+            update_dock_badge(s)
+            update_tray_status(s)
+        }
+        .PollTray => {
+            match TrayHost.poll_cmd() {
+                .PullAll => {
+                    let count = s.repos.len()
+                    for i in 0u64..count {
+                        if s.repos[i].can_pull() {
+                            queue_pull_index(mut s, i, req_sink)
+                        }
+                    }
+                    update_tray_status(s)
+                }
+                .PushAll => {
+                    let count = s.repos.len()
+                    for i in 0u64..count {
+                        if s.repos[i].can_push() {
+                            queue_push_index(mut s, i, req_sink)
+                        }
+                    }
+                    update_tray_status(s)
+                }
+                .RefreshAll => {
+                    queue_refresh_all(mut s, req_sink)
+                    update_tray_status(s)
+                }
+                .Quit => {
+                    s.quitting = true
+                    TrayHost.remove()
+                    s.tray_fd = -1i32
+                    let _ = req_sink.try_send(.Shutdown)
+                    let _ = try ui.desktop.set_dock_badge(.None)
+                    cmds.quit()
+                }
+                .None => ()
+            }
+        }
+        .TickToasts => {
+            let _ = s.toasts.tick(250u32)
+        }
+        .SelectRepo { id } => {
+            s.selected_id = move id
+        }
+        .SelectTab { idx } => {
+            s.active_tab = tab_from_index(idx)
+        }
+        .RefreshSelected => {
+            if s.selected_index() is .Some(ix) {
+                queue_refresh_index(mut s, ix, req_sink)
+            }
+        }
+        .RefreshAll => {
+            queue_refresh_all(mut s, req_sink)
+        }
+        .PullSelected => {
+            if s.selected_index() is .Some(ix) {
+                queue_pull_index(mut s, ix, req_sink)
+            }
+        }
+        .PushSelected => {
+            if s.selected_index() is .Some(ix) {
+                queue_push_index(mut s, ix, req_sink)
+            }
+        }
+        .PullAll => {
+            let count = s.repos.len()
+            for i in 0u64..count {
+                if s.repos[i].can_pull() {
+                    queue_pull_index(mut s, i, req_sink)
+                }
+            }
+        }
+        .PushAll => {
+            let count = s.repos.len()
+            for i in 0u64..count {
+                if s.repos[i].can_push() {
+                    queue_push_index(mut s, i, req_sink)
+                }
+            }
+        }
+        .ConnectHost { host } => {
+            tried_keychain_hosts.retain { h => h != host }
+            s.set_host_state(host, .Connecting, "Connecting...")
+            s.active_jobs += 1u64
+            let _ = req_sink.try_send(.ConnectHost {
+                host
+                password: .None
+                retry_repo_id: ""
+                retry_action: .ConnectOnly
+            })
+        }
+        .DisconnectHost { host } => {
+            s.active_jobs += 1u64
+            let _ = req_sink.try_send(.DisconnectHost { host })
+        }
+        .RevealLocal => {
+            if s.selected_index() is .Some(ix) {
+                let path = s.repos[ix].config.local_repo.clone()
+                if (try ui.desktop.reveal_file(path)) is .Err(_) {
+                    let _ = s.toasts.push(.Warning, "Cannot reveal folder", path, 3500u32, true)
+                }
+            }
+        }
+        .ClearLogs => {
+            if s.selected_index() is .Some(ix) {
+                s.repos[ix].logs.clear()
+            }
+        }
+        .ToggleTheme => {
+            s.theme = if s.theme is .Dark { .Light } else { .Dark }
+            persist_config_quiet(s)
+        }
+        .ToggleNotifications => {
+            s.desktop_notifications = !s.desktop_notifications
+            persist_config_quiet(s)
+        }
+        .DismissToast { id } => {
+            let _ = s.toasts.dismiss(id)
+        }
+        .OpenAddRepo => {
+            s.repo_form = RepoForm {
+                mode: .Add
+                editing_id: ""
+                error: ""
+            }
+            // Smart prefill from the user's currently selected or first configured repo.
+            if s.selected_index() is .Some(ix) {
+                let rc = s.repos[ix].config.clone()
+                s.repo_form.host_field.set(rc.remote_host)
+                s.repo_form.remote_field.set(remote_parent_prefix(rc.remote_repo))
+            }
+            s.repo_form.local_field.set("~/")
+        }
+        .OpenEditRepo => {
+            if s.selected_index() is .Some(ix) {
+                let rc = s.repos[ix].config.clone()
+                s.repo_form = RepoForm {
+                    mode: .Edit
+                    editing_id: rc.id
+                    error: ""
+                }
+                s.repo_form.name_field.set(rc.name)
+                s.repo_form.host_field.set(rc.remote_host)
+                s.repo_form.remote_field.set(rc.remote_repo)
+                s.repo_form.local_field.set(display_path(rc.local_repo, s.home))
+            }
+        }
+        .CloseRepoForm => {
+            s.repo_form.mode = .Closed
+            s.repo_form.error = ""
+        }
+        .FormNameChange { change } => {
+            let _ = s.repo_form.name_field.apply_change(change)
+        }
+        .FormHostChange { change } => {
+            let _ = s.repo_form.host_field.apply_change(change)
+        }
+        .FormRemoteChange { change } => {
+            let _ = s.repo_form.remote_field.apply_change(change)
+        }
+        .FormLocalChange { change } => {
+            let _ = s.repo_form.local_field.apply_change(change)
+        }
+        .PickLocalFolder => {
+            let start_dir = expand_home(s.repo_form.local_field.value, s.home)
+            let dir_opt: Option<str> = if start_dir.is_empty() { .Some(s.home.clone()) } else { .Some(start_dir) }
+            let picked: Option<Vec<str>> = match (try ui.desktop.open_files(ui.desktop.OpenFileOptions {
+                title: .Some("Choose Local Repository Folder")
+                prompt: .Some("Select Folder")
+                directory: dir_opt
+                can_choose_files: false
+                can_choose_directories: true
+                allows_multiple: false
+                allowed_extensions: []
+            })) {
+                .Ok(v) => move v
+                .Err(_) => .None
+            }
+            if move picked is .Some(paths) {
+                if paths.get_cloned(0u64) is .Some(chosen) {
+                    s.repo_form.local_field.set(display_path(chosen, s.home))
+                    if s.repo_form.name_field.value.trim().is_empty() {
+                        s.repo_form.name_field.set(repo_name_from_path(chosen))
+                    }
+                }
+            }
+        }
+        .SaveRepoForm => {
+            handle_save_repo_form(mut s, req_sink)
+        }
+        .RequestDeleteRepo => {
+            s.confirm_delete = true
+        }
+        .CancelDeleteRepo => {
+            s.confirm_delete = false
+        }
+        .ConfirmDeleteRepo => {
+            let del_id = s.repo_form.editing_id.clone()
+            s.repos.retain { r => r.config.id != del_id }
+            s.sync_hosts_from_repos()
+            if s.selected_id == del_id {
+                s.selected_id = if !s.repos.is_empty() { s.repos[0u64].config.id.clone() } else { "" }
+            }
+            s.confirm_delete = false
+            s.repo_form.mode = .Closed
+            persist_config_quiet(s)
+            let _ = s.toasts.push(.Info, "Repository removed", "Removed from Syncer list", 3000u32, true)
+        }
+        .AuthPassChange { change } => {
+            let _ = s.auth_dialog.password_field.apply_change(change)
+        }
+        .AuthToggleKeychain => {
+            s.auth_dialog.save_keychain = !s.auth_dialog.save_keychain
+        }
+        .AuthSubmit => {
+            let pw = s.auth_dialog.password_field.value.clone()
+            if pw.is_empty() {
+                s.auth_dialog.error = "Please enter the SSH password."
+                return
+            }
+            s.auth_dialog.submitting = true
+            s.auth_dialog.error = ""
+            let host = s.auth_dialog.host.clone()
+            let retry_id = s.auth_dialog.retry_repo_id.clone()
+            let retry_act = s.auth_dialog.retry_action
+            s.active_jobs += 1u64
+            let _ = req_sink.try_send(.ConnectHost {
+                host
+                password: .Some(pw)
+                retry_repo_id: retry_id
+                retry_action: retry_act
+            })
+        }
+        .AuthCancel => {
+            let retry_id = s.auth_dialog.retry_repo_id.clone()
+            if !retry_id.is_empty() {
+                if s.find_repo_index(retry_id) is .Some(ix) {
+                    s.repos[ix].op = .Idle
+                    s.repos[ix].op_detail = ""
+                    s.repos[ix].push_log(.Warn, "Cancelled SSH authentication.")
+                }
+            }
+            s.auth_dialog = AuthDialog {}
+        }
+        .QuitCleanup => {
+            s.quitting = true
+            TrayHost.remove()
+            s.tray_fd = -1i32
+            let _ = req_sink.try_send(.Shutdown)
+            let _ = try ui.desktop.set_dock_badge(.None)
+            cmds.quit()
+        }
+    }
+}
+
+priv fn queue_refresh_index(mut s: AppState, ix: u64, req_sink: std.sync.Sink<WorkerReq>) {
+    if ix >= s.repos.len() || s.repos[ix].is_busy() { return }
+    s.repos[ix].op = .Refreshing
+    s.repos[ix].op_detail = "Checking status..."
+    s.active_jobs += 1u64
+    let _ = req_sink.try_send(.RefreshRepo {
+        repo_id: s.repos[ix].config.id.clone()
+        local_repo: s.repos[ix].config.local_repo.clone()
+    })
+}
+
+priv fn queue_refresh_all(mut s: AppState, req_sink: std.sync.Sink<WorkerReq>) {
+    let count = s.repos.len()
+    for i in 0u64..count {
+        queue_refresh_index(mut s, i, req_sink)
+    }
+    let hcount = s.hosts.len()
+    for i in 0u64..hcount {
+        s.active_jobs += 1u64
+        let _ = req_sink.try_send(.CheckHost { host: s.hosts[i].host.clone() })
+    }
+}
+
+priv fn queue_pull_index(mut s: AppState, ix: u64, req_sink: std.sync.Sink<WorkerReq>) {
+    if ix >= s.repos.len() || s.repos[ix].is_busy() { return }
+    if s.repos[ix].status.cloned && s.repos[ix].status.dirty_count > 0u64 {
+        let _ = s.toasts.push(
+            .Warning,
+            "Pull paused for ${s.repos[ix].config.name}",
+            "Commit or stash ${s.repos[ix].status.dirty_count} local edit(s) first.",
+            4500u32,
+            true,
+        )
+        return
+    }
+    s.repos[ix].op = .Pulling
+    s.repos[ix].op_detail = "Starting pull..."
+    s.repos[ix].status.last_error = ""
+    s.active_jobs += 1u64
+    let rc = s.repos[ix].config.clone()
+    let _ = req_sink.try_send(.PullRepo {
+        repo_id: rc.id
+        name: rc.name
+        remote_host: rc.remote_host
+        remote_repo: rc.remote_repo
+        local_repo: rc.local_repo
+    })
+}
+
+priv fn queue_push_index(mut s: AppState, ix: u64, req_sink: std.sync.Sink<WorkerReq>) {
+    if ix >= s.repos.len() || s.repos[ix].is_busy() { return }
+    if !s.repos[ix].can_push() {
+        let _ = s.toasts.push(
+            .Warning,
+            "Cannot push ${s.repos[ix].config.name}",
+            "Repository needs a checked-out branch with commits.",
+            4500u32,
+            true,
+        )
+        return
+    }
+    s.repos[ix].op = .Pushing
+    s.repos[ix].op_detail = "Starting push..."
+    s.repos[ix].status.last_error = ""
+    s.active_jobs += 1u64
+    let rc = s.repos[ix].config.clone()
+    let _ = req_sink.try_send(.PushRepo {
+        repo_id: rc.id
+        name: rc.name
+        remote_host: rc.remote_host
+        remote_repo: rc.remote_repo
+        local_repo: rc.local_repo
+    })
+}
+
+priv fn handle_save_repo_form(mut s: AppState, req_sink: std.sync.Sink<WorkerReq>) needs { std.sys.Fs } {
+    let host = s.repo_form.host_field.value.trim()
+    let remote = s.repo_form.remote_field.value.trim()
+    let local_raw = s.repo_form.local_field.value.trim()
+    let name_raw = s.repo_form.name_field.value.trim()
+
+    if host.is_empty() {
+        s.repo_form.error = "Remote SSH host is required (e.g. user@workstation or user@192.168.1.10)."
+        return
+    }
+    if remote.is_empty() || !remote.starts_with("/") {
+        s.repo_form.error = "Remote repo path must be an absolute path (e.g. /home/user/my-repo)."
+        return
+    }
+    if local_raw.is_empty() {
+        s.repo_form.error = "Local repo path is required (e.g. ~/my-repo)."
+        return
+    }
+
+    let local_expanded = expand_home(local_raw, s.home)
+    let name = if name_raw.is_empty() { repo_name_from_path(local_expanded) } else { name_raw }
+
+    match s.repo_form.mode {
+        .Add => {
+            let existing = s.all_repo_configs()
+            let id = slugify_id(name, existing.view_of())
+            let new_cfg = RepoConfig {
+                id: id.clone()
+                name: name.clone()
+                remote_host: host
+                remote_repo: remote
+                local_repo: local_expanded
+            }
+            s.repos.push(RepoRuntime { config: move new_cfg })
+            s.selected_id = id.clone()
+            s.sync_hosts_from_repos()
+            s.repo_form.mode = .Closed
+            s.repo_form.error = ""
+            persist_config_quiet(s)
+            if s.find_repo_index(id) is .Some(ix) {
+                queue_refresh_index(mut s, ix, req_sink)
+            }
+            let _ = s.toasts.push(.Success, "Added $name", "Ready to sync", 3000u32, true)
+        }
+        .Edit => {
+            let edit_id = s.repo_form.editing_id.clone()
+            if s.find_repo_index(edit_id) is .Some(ix) {
+                s.repos[ix].config.name = name.clone()
+                s.repos[ix].config.remote_host = host
+                s.repos[ix].config.remote_repo = remote
+                s.repos[ix].config.local_repo = local_expanded
+                s.sync_hosts_from_repos()
+                s.repo_form.mode = .Closed
+                s.repo_form.error = ""
+                persist_config_quiet(s)
+                queue_refresh_index(mut s, ix, req_sink)
+                let _ = s.toasts.push(.Success, "Saved $name", "Configuration updated", 3000u32, true)
+            }
+        }
+        .Closed => ()
+    }
+}
+
+priv fn drain_worker_events(
+    mut s: AppState,
+    req_sink: std.sync.Sink<WorkerReq>,
+    res_ch: std.sync.Channel<WorkerEvent>,
+    mut tried_keychain_hosts: Vec<str>,
+) needs { ui.desktop.Host, ui.desktop.CredentialHost } {
+    loop {
+        let ev = match res_ch.try_recv() {
+            .Ok(e) => move e
+            .Err(_) => break
+        }
+        match move ev {
+            .HostUpdated { host, conn, detail } => {
+                s.set_host_state(host.clone(), conn, move detail)
+                if conn is .Connected {
+                    if s.auth_dialog.open && s.auth_dialog.host == host {
+                        if s.auth_dialog.save_keychain && !s.auth_dialog.password_field.value.is_empty() {
+                            let secret = std.bytes.of_str(s.auth_dialog.password_field.value)
+                            let _ = try ui.desktop.CredentialHost.set(KEYCHAIN_SERVICE, host, secret.view_of())
+                        }
+                        s.auth_dialog = AuthDialog {}
+                    }
+                    tried_keychain_hosts.retain { h => h != host }
+                    dec_jobs(mut s)
+                } else if conn is .Disconnected | .Error {
+                    if s.auth_dialog.open && s.auth_dialog.host == host && s.auth_dialog.submitting {
+                        s.auth_dialog.submitting = false
+                        s.auth_dialog.error = s.host_detail(host)
+                    }
+                    dec_jobs(mut s)
+                }
+            }
+            .AuthNeeded { host, reason, retry_repo_id, retry_action } => {
+                dec_jobs(mut s)
+                // Try macOS Keychain automatically once before showing password dialog!
+                let already_tried = tried_keychain_hosts.contains(host)
+                if !already_tried && !s.auth_dialog.open {
+                    tried_keychain_hosts.push(host.clone())
+                    let kc_pw: Option<str> = match (try ui.desktop.CredentialHost.get(KEYCHAIN_SERVICE, host)) {
+                        .Ok(raw) => {
+                            let decoded: Option<str> = try { .Some(std.text.from_utf8(raw)?) } catch {
+                                std.Malformed { .. } => .None
+                            }
+                            if move decoded is .Some(pw) {
+                                if pw.is_empty() { .None } else { .Some(move pw) }
+                            } else {
+                                .None
+                            }
+                        }
+                        .Err(_) => .None
+                    }
+                    if move kc_pw is .Some(pw) {
+                        s.set_host_state(host.clone(), .Connecting, "Authenticating via Keychain...")
+                        s.active_jobs += 1u64
+                        let _ = req_sink.try_send(.ConnectHost {
+                            host
+                            password: .Some(move pw)
+                            retry_repo_id
+                            retry_action
+                        })
+                        continue
+                    }
+                }
+
+                // Otherwise open/update the SSH password dialog.
+                let was_open = s.auth_dialog.open && s.auth_dialog.host == host
+                if was_open {
+                    s.auth_dialog.submitting = false
+                    s.auth_dialog.error = reason
+                    s.auth_dialog.password_field.set("")
+                } else {
+                    s.auth_dialog = AuthDialog {
+                        open: true
+                        host
+                        reason
+                        save_keychain: true
+                        retry_repo_id
+                        retry_action
+                        submitting: false
+                        error: ""
+                    }
+                }
+            }
+            .HostConnectedForRetry { host, retry_repo_id, retry_action } => {
+                let _ = s.toasts.push(.Success, "SSH connected", host, 2500u32, true)
+                if !retry_repo_id.is_empty() {
+                    if s.find_repo_index(retry_repo_id) is .Some(ix) {
+                        match retry_action {
+                            .Pull => queue_pull_index(mut s, ix, req_sink)
+                            .Push => queue_push_index(mut s, ix, req_sink)
+                            _ => ()
+                        }
+                    }
+                }
+            }
+            .RepoLog { repo_id, level, text } => {
+                if s.find_repo_index(repo_id) is .Some(ix) {
+                    s.repos[ix].push_log(level, move text)
+                }
+            }
+            .RepoPhase { repo_id, op, detail } => {
+                if s.find_repo_index(repo_id) is .Some(ix) {
+                    s.repos[ix].op = op
+                    s.repos[ix].op_detail = move detail
+                }
+            }
+            .RepoStatusReady { repo_id, status } => {
+                dec_jobs(mut s)
+                if s.find_repo_index(repo_id) is .Some(ix) {
+                    let prev_summary = s.repos[ix].status.last_summary.clone()
+                    let prev_error = s.repos[ix].status.last_error.clone()
+                    let st = move status
+                    st.last_summary = prev_summary
+                    st.last_error = prev_error
+                    s.repos[ix].status = move st
+                    s.repos[ix].op = .Idle
+                    s.repos[ix].op_detail = ""
+                }
+            }
+            .RepoOpFinished { repo_id, op, ok, warn_only, summary, error, status } => {
+                dec_jobs(mut s)
+                let _ = op
+                if s.find_repo_index(repo_id) is .Some(ix) {
+                    let st = move status
+                    if st.checked {
+                        st.last_summary = summary.clone()
+                        st.last_error = error.clone()
+                        s.repos[ix].status = move st
+                    } else {
+                        s.repos[ix].status.last_summary = summary.clone()
+                        s.repos[ix].status.last_error = error.clone()
+                    }
+                    s.repos[ix].op = .Idle
+                    s.repos[ix].op_detail = ""
+
+                    let tone = if !ok {
+                        ui.kit.ToastTone.Error
+                    } else if warn_only {
+                        ui.kit.ToastTone.Warning
+                    } else {
+                        ui.kit.ToastTone.Success
+                    }
+                    let detail = if !error.is_empty() { error.clone() } else { s.repos[ix].status.head_short.clone() }
+                    let _ = s.toasts.push(tone, summary.clone(), detail.clone(), 4200u32, true)
+
+                    if s.desktop_notifications {
+                        let title = if ok { "Syncer" } else { "Syncer — Sync Failed" }
+                        let _ = try ui.desktop.notify(ui.desktop.Notification {
+                            title
+                            body: if error.is_empty() { summary } else { error }
+                            subtitle: .Some(s.repos[ix].config.name.clone())
+                            identifier: .None
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn dec_jobs(mut s: AppState) {
+    if s.active_jobs > 0u64 {
+        s.active_jobs -= 1u64
+    }
+}
+
+priv fn persist_config_quiet(s: AppState) needs { std.sys.Fs } {
+    let _ = try save_config(s.home, s.to_config())
+}
+
+priv fn update_dock_badge(s: AppState) needs { ui.desktop.Host } {
+    let syncing: u64 = 0u64
+    for r in s.repos {
+        if r.op is .Pulling | .Pushing {
+            syncing += 1u64
+        }
+    }
+    let badge: Option<str> = if syncing > 0u64 {
+        .Some("$syncing")
+    } else {
+        .None
+    }
+    let _ = try ui.desktop.set_dock_badge(badge)
+}
+
+priv fn update_tray_status(s: AppState) needs { TrayHost } {
+    let syncing: u64 = 0u64
+    for r in s.repos {
+        if r.op is .Pulling | .Pushing {
+            syncing += 1u64
+        }
+    }
+    if syncing > 0u64 {
+        TrayHost.set_status("Syncing $syncing repo(s)...")
+        return
+    }
+    let connected = false
+    for h in s.hosts {
+        if h.conn is .Connected {
+            connected = true
+        }
+    }
+    let dirty = s.dirty_repo_count()
+    let n = s.repos.len()
+    let summary = if dirty > 0u64 {
+        "$n repos · $dirty dirty"
+    } else if connected {
+        "$n repos · SSH active"
+    } else {
+        "$n repos · Ready"
+    }
+    TrayHost.set_status(summary)
+}

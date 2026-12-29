@@ -1,0 +1,153 @@
+namespace syncer
+
+@derive(Eq, std.Json)
+pub struct RepoConfig {
+    id: str
+    name: str
+    remote_host: str
+    remote_repo: str
+    local_repo: str
+}
+
+@derive(Eq, std.Json)
+pub struct AppConfig {
+    version: u64 = 1u64
+    theme: str = "dark"
+    desktop_notifications: bool = true
+    repos: Vec<RepoConfig> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum LogLevel {
+    Info
+    Step
+    Ok
+    Warn
+    Err
+}
+
+@derive(Eq)
+pub struct LogEntry {
+    level: LogLevel
+    text: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum RepoOp {
+    Idle
+    Refreshing
+    Pulling
+    Pushing
+}
+
+@derive(Eq)
+pub struct RepoStatus {
+    checked: bool = false
+    cloned: bool = false
+    branch: str = ""
+    detached: bool = false
+    has_commits: bool = false
+    head_short: str = ""
+    is_shallow: bool = false
+    dirty_count: u64 = 0u64
+    dirty_files: Vec<str> = []
+    recent_commits: Vec<str> = []
+    last_summary: str = ""
+    last_error: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum HostConnState {
+    Disconnected
+    Connecting
+    Connected
+    AuthRequired
+    Error
+}
+
+@derive(Eq)
+pub struct HostState {
+    host: str
+    conn: HostConnState = .Disconnected
+    detail: str = ""
+}
+
+pub struct RepoRuntime {
+    config: RepoConfig
+    status: RepoStatus = RepoStatus {}
+    op: RepoOp = .Idle
+    op_detail: str = ""
+    logs: Vec<LogEntry> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum PendingAction {
+    None
+    ConnectOnly
+    Pull
+    Push
+}
+
+@derive(Eq)
+pub struct PendingJob {
+    host: str = ""
+    repo_id: str = ""
+    action: PendingAction = .None
+}
+
+pub enum WorkerReq {
+    RefreshRepo { repo_id: str, local_repo: str }
+    PullRepo { repo_id: str, name: str, remote_host: str, remote_repo: str, local_repo: str }
+    PushRepo { repo_id: str, name: str, remote_host: str, remote_repo: str, local_repo: str }
+    ConnectHost { host: str, password: Option<str>, retry_repo_id: str, retry_action: PendingAction }
+    DisconnectHost { host: str }
+    CheckHost { host: str }
+    Shutdown
+}
+
+pub enum WorkerEvent {
+    HostUpdated { host: str, conn: HostConnState, detail: str }
+    AuthNeeded { host: str, reason: str, retry_repo_id: str, retry_action: PendingAction }
+    RepoLog { repo_id: str, level: LogLevel, text: str }
+    RepoPhase { repo_id: str, op: RepoOp, detail: str }
+    RepoStatusReady { repo_id: str, status: RepoStatus }
+    RepoOpFinished {
+        repo_id: str
+        op: RepoOp
+        ok: bool
+        warn_only: bool
+        summary: str
+        error: str
+        status: RepoStatus
+    }
+    HostConnectedForRetry { host: str, retry_repo_id: str, retry_action: PendingAction }
+}
+
+pub fn RepoRuntime.is_busy(r: RepoRuntime) -> bool {
+    !(r.op is .Idle)
+}
+
+pub fn RepoRuntime.can_pull(r: RepoRuntime) -> bool {
+    if r.is_busy() { return false }
+    if !r.status.cloned { return true }
+    r.status.dirty_count == 0u64
+}
+
+pub fn RepoRuntime.can_push(r: RepoRuntime) -> bool {
+    if r.is_busy() { return false }
+    r.status.cloned && !r.status.detached && r.status.has_commits && !r.status.branch.is_empty()
+}
+
+pub fn RepoRuntime.push_log(mut r: RepoRuntime, level: LogLevel, move text: str) {
+    if r.logs.len() >= 200u64 {
+        let trimmed: Vec<LogEntry> = []
+        let start = r.logs.len() - 160u64
+        for i in start..r.logs.len() {
+            if r.logs.get_cloned(i) is .Some(item) {
+                trimmed.push(move item)
+            }
+        }
+        r.logs = move trimmed
+    }
+    r.logs.push(LogEntry { level, text: move text })
+}

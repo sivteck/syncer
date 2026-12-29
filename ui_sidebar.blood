@@ -1,0 +1,253 @@
+namespace syncer
+
+pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let side_st = v.style(ui.Style {
+        bg: .Some(p.sidebar)
+        pad: ui.Insets { left: 12.0, top: 44.0, right: 12.0, bottom: 12.0, specified: true }
+    })
+
+    v.col("sidebar", ui.Box { style: side_st, w: .Fixed { pt: 272.0 }, h: .Fill, gap: 14.0 }, |mut v| {
+        // Brand Header Row
+        v.row("brand_row", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(4.0, 0.0) }, |mut v| {
+            v.row("brand_left", ui.Box { w: .Hug, h: .Hug, gap: 9.0, align: .Center }, |mut v| {
+                let mark_st = v.style(ui.Style {
+                    bg: .Some(p.accent_soft)
+                    border_w: 1.0
+                    border: .Some(p.accent.with_alpha(0.28))
+                    corners: .Squircle
+                    radius: 7.5
+                })
+                v.row("mark", ui.Box { style: mark_st, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }, |mut v| {
+                    draw_symbol(mut v, "ico", "arrow.triangle.2.circlepath", 15.0, 13.0, 2u8, p.accent)
+                })
+                v.col("brand_titles", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }, |mut v| {
+                    let title_st = v.style(ui.Style {
+                        font: ui.Font.sized(15.0, ui.FACE_BOLD)
+                        color: .Some(p.text)
+                        text_trim: .Cap
+                    })
+                    v.text("app_name", "Syncer", title_st)
+                    let sub_st = v.style(ui.Style {
+                        font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+                        color: .Some(p.text_muted)
+                        text_trim: .Cap
+                    })
+                    v.text("app_sub", "SSH Git Sync", sub_st)
+                })
+            })
+            draw_ghost_btn(mut v, "refresh_all", "arrow.clockwise", "", p, s.any_busy(), Msg.RefreshAll)
+        })
+
+        // SSH Host Sessions
+        if !s.hosts.is_empty() {
+            v.col("hosts_section", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+                v.row("hosts_hdr_pad", ui.Box { h: .Hug, pad: ui.Insets.xy(4.0, 0.0) }, |mut v| {
+                    draw_section_label(mut v, "hosts_hdr", "SSH SESSION", p)
+                })
+                for i in 0u64..s.hosts.len() {
+                    let hs = s.hosts[i]
+                    draw_host_card(mut v, i, hs, p)
+                }
+            })
+        }
+
+        // Repositories Header
+        v.row("repos_hdr_row", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(4.0, 0.0) }, |mut v| {
+            draw_section_label(mut v, "repos_hdr", "REPOSITORIES · ${s.repos.len()}", p)
+            draw_ghost_btn(mut v, "add_repo_btn", "plus", "Add", p, false, Msg.OpenAddRepo)
+        })
+
+        // Clean Borderless macOS Sidebar Repo List
+        v.scroll("repos_scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            v.col("repos_list", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                if s.repos.is_empty() {
+                    let empty_st = v.style(ui.Style {
+                        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                        color: .Some(p.text_muted)
+                        pad: ui.Insets.all(10.0)
+                    })
+                    v.text("no_repos", "No repositories yet. Click + Add.", empty_st)
+                }
+                for i in 0u64..s.repos.len() {
+                    let repo = s.repos[i]
+                    let is_sel = repo.config.id == s.selected_id
+                    draw_repo_sidebar_row(mut v, i, repo, is_sel, p)
+                }
+            })
+        })
+
+        draw_hairline(mut v, "side_div", p)
+
+        // Quiet Batch Actions Row
+        v.row("batch_row", ui.Box { h: .Hug, gap: 7.0 }, |mut v| {
+            let busy = s.any_busy() || s.repos.is_empty()
+            draw_batch_btn(mut v, "pull_all", "arrow.down", "Pull All", p.pull_ink, p, busy, Msg.PullAll)
+            draw_batch_btn(mut v, "push_all", "arrow.up", "Push All", p.push_ink, p, busy, Msg.PushAll)
+        })
+
+        // Footer Controls
+        v.row("footer_row", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }, |mut v| {
+            let theme_sym = if s.theme is .Dark { "sun.max" } else { "moon" }
+            let theme_lbl = if s.theme is .Dark { "Light" } else { "Dark" }
+            draw_ghost_btn(mut v, "theme_toggle", theme_sym, theme_lbl, p, false, Msg.ToggleTheme)
+
+            let notif_sym = if s.desktop_notifications { "bell.fill" } else { "bell.slash" }
+            let notif_lbl = if s.desktop_notifications { "Alerts On" } else { "Alerts Off" }
+            draw_ghost_btn(mut v, "notif_toggle", notif_sym, notif_lbl, p, false, Msg.ToggleNotifications)
+        })
+    })
+}
+
+priv fn draw_host_card(mut v: ui.View<Msg>, ix: u64, hs: HostState, p: Palette) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(p.border_subtle)
+        corners: .Squircle
+        radius: 10.0
+        pad: ui.Insets.xy(10.0, 9.0)
+    })
+    v.row_ix(ix, ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+        let dot_color = match hs.conn {
+            .Connected => p.pull_ink
+            .Connecting => p.accent
+            .AuthRequired => p.warn_ink
+            .Error => p.danger_ink
+            .Disconnected => p.text_muted
+        }
+        if hs.conn is .Connecting {
+            ui.kit.spinner(mut v, "spin", 13.0, p.accent)
+        } else {
+            draw_glow_dot(mut v, "dot", dot_color, hs.conn is .Connected)
+        }
+
+        v.col("host_info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+            let h_st = v.style(ui.Style {
+                font: ui.Font.sized(11.5, ui.FACE_MONO)
+                color: .Some(p.text)
+                text_trim: .Cap
+            })
+            v.text("host_name", ui.tokens.fit(hs.host, 20u64, .Middle), h_st)
+
+            let st_txt = match hs.conn {
+                .Connected => "Active · 10m persist"
+                .Connecting => "Connecting..."
+                .AuthRequired => "Password needed"
+                .Error => "Connection error"
+                .Disconnected => "Idle · on demand"
+            }
+            let sub_st = v.style(ui.Style {
+                font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+                color: .Some(p.text_muted)
+                text_trim: .Cap
+            })
+            v.text("host_sub", st_txt, sub_st)
+        })
+
+        match hs.conn {
+            .Connected => {
+                draw_ghost_btn(mut v, "disc", "xmark", "", p, false, Msg.DisconnectHost { host: hs.host.clone() })
+            }
+            .Connecting => ()
+            _ => {
+                draw_ghost_btn(mut v, "conn", "bolt.fill", "Connect", p, false, Msg.ConnectHost { host: hs.host.clone() })
+            }
+        }
+    })
+}
+
+priv fn draw_repo_sidebar_row(
+    mut v: ui.View<Msg>,
+    ix: u64,
+    repo: RepoRuntime,
+    selected: bool,
+    p: Palette,
+) {
+    let row_st = if selected {
+        v.style(ui.Style {
+            bg: .Some(p.selected_bg)
+            border_w: 1.0
+            border: .Some(p.selected_border)
+            corners: .Squircle
+            radius: 9.0
+            pad: ui.Insets { left: 8.0, top: 9.0, right: 10.0, bottom: 9.0, specified: true }
+        })
+    } else {
+        v.style(ui.Style {
+            hover_bg: .Some(p.row_hover)
+            pressed_bg: .Some(p.row_pressed)
+            corners: .Squircle
+            radius: 9.0
+            pad: ui.Insets { left: 8.0, top: 9.0, right: 10.0, bottom: 9.0, specified: true }
+        })
+    }
+
+    v.row_ix(ix, ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }, |mut v| {
+        v.on_click(Msg.SelectRepo { id: repo.config.id.clone() })
+
+        // Left selection accent bar (transparent when unselected so text aligns cleanly!)
+        let bar_color = if selected { p.accent } else { ui.Color.clear() }
+        let bar_st = v.style(ui.Style {
+            bg: .Some(bar_color)
+            corners: .Capsule
+        })
+        v.rect("sel_bar", ui.Box { style: bar_st, w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 28.0 } })
+
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
+            // Top line: repo name + compact status indicator
+            v.row("top", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, gap: 6.0 }, |mut v| {
+                let name_st = v.style(ui.Style {
+                    font: ui.Font.sized(13.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+                    color: .Some(if selected { p.text } else { p.text_secondary })
+                    hover_color: .Some(p.text)
+                    inherit_hover: true
+                    text_trim: .Cap
+                })
+                v.text("name", ui.tokens.fit(repo.config.name, 17u64, .Right), name_st)
+
+                if repo.is_busy() {
+                    ui.kit.spinner(mut v, "busy_spin", 12.0, p.accent)
+                } else if !repo.status.checked {
+                    draw_status_dot(mut v, "st_chk", p.text_muted, 6.0)
+                } else if !repo.status.cloned {
+                    draw_status_badge(mut v, "st_nc", "New", p.card_elevated, p.text_muted, false)
+                } else if repo.status.dirty_count > 0u64 {
+                    draw_status_badge(mut v, "st_dirty", "${repo.status.dirty_count} dirty", p.warn_soft, p.warn_ink, true)
+                } else {
+                    draw_status_badge(mut v, "st_clean", "Clean", p.pull_soft, p.pull_ink, true)
+                }
+            })
+
+            // Bottom line: branch + single-line commit/status summary
+            v.row("meta", ui.Box { h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+                if repo.status.cloned {
+                    let b_label = if repo.status.branch.is_empty() { "detached" } else { repo.status.branch.clone() }
+                    draw_branch_chip(mut v, "br", b_label, p, true)
+                }
+                let detail = if repo.is_busy() {
+                    repo.op_detail.clone()
+                } else if !repo.status.last_error.is_empty() {
+                    repo.status.last_error.clone()
+                } else if !repo.status.last_summary.is_empty() {
+                    repo.status.last_summary.clone()
+                } else if repo.status.cloned {
+                    let (_, subj) = split_head_commit(repo.status.head_short)
+                    if subj.is_empty() { repo.status.head_short.clone() } else { subj }
+                } else {
+                    "Not cloned locally"
+                }
+                let detail_color = if !repo.status.last_error.is_empty() && !repo.is_busy() {
+                    p.danger_ink
+                } else {
+                    p.text_muted
+                }
+                let det_st = v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                    color: .Some(detail_color)
+                    text_trim: .Cap
+                })
+                v.text("det", ui.tokens.fit(detail, 20u64, .Right), det_st)
+            })
+        })
+    })
+}

@@ -1,0 +1,243 @@
+namespace syncer
+
+@derive(Copy, Eq, Show)
+pub enum DetailTab {
+    Activity
+    Changes
+    Info
+}
+
+@derive(Copy, Eq, Show)
+pub enum RepoFormMode {
+    Closed
+    Add
+    Edit
+}
+
+pub struct RepoForm {
+    mode: RepoFormMode = .Closed
+    editing_id: str = ""
+    name_field: ui.TextField = ui.TextField {}
+    host_field: ui.TextField = ui.TextField {}
+    remote_field: ui.TextField = ui.TextField {}
+    local_field: ui.TextField = ui.TextField {}
+    error: str = ""
+}
+
+pub struct AuthDialog {
+    open: bool = false
+    host: str = ""
+    reason: str = ""
+    password_field: ui.TextField = ui.TextField {}
+    save_keychain: bool = true
+    retry_repo_id: str = ""
+    retry_action: PendingAction = .None
+    submitting: bool = false
+    error: str = ""
+}
+
+pub struct AppState {
+    home: str
+    theme: ui.tokens.Theme = .Dark
+    desktop_notifications: bool = true
+    repos: Vec<RepoRuntime> = []
+    hosts: Vec<HostState> = []
+    selected_id: str = ""
+    active_tab: DetailTab = .Activity
+    repo_form: RepoForm = RepoForm {}
+    auth_dialog: AuthDialog = AuthDialog {}
+    confirm_delete: bool = false
+    toasts: ui.kit.ToastQueue = ui.kit.ToastQueue.new()
+    active_jobs: u64 = 0u64
+    tray_fd: i32 = -1i32
+    started: bool = false
+    quitting: bool = false
+}
+
+pub enum Msg {
+    Init
+    PollWorker
+    PollTray
+    TickToasts
+    SelectRepo { id: str }
+    SelectTab { idx: u64 }
+    RefreshSelected
+    RefreshAll
+    PullSelected
+    PushSelected
+    PullAll
+    PushAll
+    ConnectHost { host: str }
+    DisconnectHost { host: str }
+    RevealLocal
+    ClearLogs
+    ToggleTheme
+    ToggleNotifications
+    DismissToast { id: u64 }
+    OpenAddRepo
+    OpenEditRepo
+    CloseRepoForm
+    FormNameChange { change: ui.FieldChange }
+    FormHostChange { change: ui.FieldChange }
+    FormRemoteChange { change: ui.FieldChange }
+    FormLocalChange { change: ui.FieldChange }
+    PickLocalFolder
+    SaveRepoForm
+    RequestDeleteRepo
+    CancelDeleteRepo
+    ConfirmDeleteRepo
+    AuthPassChange { change: ui.FieldChange }
+    AuthToggleKeychain
+    AuthSubmit
+    AuthCancel
+    QuitCleanup
+}
+
+pub fn AppState.from_config(home: str, move cfg: AppConfig) -> AppState {
+    let theme = if cfg.theme == "light" { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    let repos: Vec<RepoRuntime> = []
+    let selected_id = ""
+    for rc in move cfg.repos {
+        if selected_id.is_empty() {
+            selected_id = rc.id.clone()
+        }
+        repos.push(RepoRuntime { config: move rc })
+    }
+    let hosts: Vec<HostState> = []
+    for h in unique_hosts(repos.view_of()) {
+        hosts.push(HostState { host: h.clone(), conn: .Disconnected, detail: "Not connected" })
+    }
+    AppState {
+        home: home.clone()
+        theme
+        desktop_notifications: cfg.desktop_notifications
+        repos
+        hosts
+        selected_id
+    }
+}
+
+pub fn AppState.to_config(s: AppState) -> AppConfig {
+    let repos: Vec<RepoConfig> = []
+    for r in s.repos {
+        repos.push(r.config.clone())
+    }
+    AppConfig {
+        version: 1u64
+        theme: if s.theme is .Light { "light" } else { "dark" }
+        desktop_notifications: s.desktop_notifications
+        repos
+    }
+}
+
+pub fn AppState.selected_index(s: AppState) -> Option<u64> {
+    for i in 0u64..s.repos.len() {
+        if s.repos[i].config.id == s.selected_id {
+            return .Some(i)
+        }
+    }
+    if !s.repos.is_empty() {
+        return .Some(0u64)
+    }
+    .None
+}
+
+pub fn AppState.find_repo_index(s: AppState, id: str) -> Option<u64> {
+    for i in 0u64..s.repos.len() {
+        if s.repos[i].config.id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn AppState.host_state(s: AppState, host: str) -> HostConnState {
+    for h in s.hosts {
+        if h.host == host {
+            return h.conn
+        }
+    }
+    .Disconnected
+}
+
+pub fn AppState.host_detail(s: AppState, host: str) -> str {
+    for h in s.hosts {
+        if h.host == host {
+            return h.detail.clone()
+        }
+    }
+    "Not connected"
+}
+
+pub fn AppState.set_host_state(mut s: AppState, host: str, conn: HostConnState, move detail: str) {
+    for h in mut s.hosts {
+        if h.host == host {
+            h.conn = conn
+            h.detail = move detail
+            return
+        }
+    }
+    s.hosts.push(HostState { host: host.clone(), conn, detail: move detail })
+}
+
+pub fn AppState.sync_hosts_from_repos(mut s: AppState) {
+    let needed = unique_hosts(s.repos.view_of())
+    let kept: Vec<HostState> = []
+    for nh in move needed {
+        let existing_conn = s.host_state(nh)
+        let existing_detail = s.host_detail(nh)
+        kept.push(HostState { host: move nh, conn: existing_conn, detail: existing_detail })
+    }
+    s.hosts = move kept
+}
+
+pub fn AppState.any_busy(s: AppState) -> bool {
+    if s.active_jobs > 0u64 || s.auth_dialog.submitting {
+        return true
+    }
+    for r in s.repos {
+        if r.is_busy() {
+            return true
+        }
+    }
+    for h in s.hosts {
+        if h.conn is .Connecting {
+            return true
+        }
+    }
+    false
+}
+
+pub fn AppState.dirty_repo_count(s: AppState) -> u64 {
+    let n: u64 = 0u64
+    for r in s.repos {
+        if r.status.cloned && r.status.dirty_count > 0u64 {
+            n += 1u64
+        }
+    }
+    n
+}
+
+pub fn AppState.all_repo_configs(s: AppState) -> Vec<RepoConfig> {
+    let out: Vec<RepoConfig> = []
+    for r in s.repos {
+        out.push(r.config.clone())
+    }
+    out
+}
+
+pub fn tab_index(tab: DetailTab) -> u64 {
+    match tab {
+        .Activity => 0u64
+        .Changes => 1u64
+        .Info => 2u64
+    }
+}
+
+pub fn tab_from_index(idx: u64) -> DetailTab {
+    match idx {
+        1u64 => .Changes
+        2u64 => .Info
+        _ => .Activity
+    }
+}

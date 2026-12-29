@@ -1,0 +1,194 @@
+namespace syncer
+
+priv fn sample_repos() -> Vec<RepoConfig> {
+    [
+        RepoConfig {
+            id: "alpha"
+            name: "alpha"
+            remote_host: "dev@example.local"
+            remote_repo: "/home/dev/alpha"
+            local_repo: "/Users/dev/alpha"
+        }
+        RepoConfig {
+            id: "beta"
+            name: "beta"
+            remote_host: "dev@example.local"
+            remote_repo: "/home/dev/beta"
+            local_repo: "/Users/dev/beta"
+        }
+    ]
+}
+
+test "home path expand and display" {
+    assert expand_home("~/alpha", "/Users/dev") == "/Users/dev/alpha"
+    assert expand_home("~", "/Users/dev") == "/Users/dev"
+    assert expand_home("/tmp/repo", "/Users/dev") == "/tmp/repo"
+    assert display_path("/Users/dev/alpha", "/Users/dev") == "~/alpha"
+    assert display_path("/Users/dev", "/Users/dev") == "~"
+    assert display_path("/opt/repo", "/Users/dev") == "/opt/repo"
+}
+
+test "remote parent prefix helper" {
+    assert remote_parent_prefix("/home/dev/alpha") == "/home/dev/"
+    assert remote_parent_prefix("/alpha") == "/"
+}
+
+test "shell quoting and remote prep script" {
+    assert shell_single_quote("simple") == "'simple'"
+    assert shell_single_quote("a'b") == "'a'\\''b'"
+    let script = build_remote_prep_script("/home/dev/alpha", "main")
+    assert script.contains("receive.denyCurrentBranch updateInstead")
+    assert script.contains("refs/heads/main")
+    assert script.contains("/home/dev/alpha/.git")
+}
+
+test "ssh socket path is short and deterministic" {
+    let s1 = ssh_socket_path(12345u32, "dev@example.local")
+    let s2 = ssh_socket_path(12345u32, "dev@example.local")
+    let s3 = ssh_socket_path(12345u32, "other@example.local")
+    assert s1 == s2
+    assert s1 != s3
+    assert s1.len() < 64u64
+}
+
+test "slugify avoids duplicates" {
+    let existing = sample_repos()
+    assert slugify_id("My App", existing.view_of()) == "my_app"
+    assert slugify_id("alpha", existing.view_of()) == "alpha_2"
+}
+
+test "config starts empty and roundtrips with MemFs" {
+    provide { std.sys.MemFs } {
+        let initial = load_config("/Users/dev")
+        assert initial.repos.is_empty()
+        assert initial.theme == "dark"
+
+        let saved = AppConfig {
+            version: 1u64
+            theme: "light"
+            desktop_notifications: false
+            repos: sample_repos()
+        }
+        save_config("/Users/dev", saved)?
+        let loaded = load_config("/Users/dev")
+        assert loaded == saved
+    }
+}
+
+test "repo pull and push safety guards" {
+    let r = RepoRuntime {
+        config: RepoConfig {
+            id: "x", name: "x", remote_host: "u@h", remote_repo: "/r", local_repo: "/l"
+        }
+        status: RepoStatus { checked: true, cloned: false }
+    }
+    // Not cloned: pull (clone) allowed, push blocked
+    assert r.can_pull()
+    assert !r.can_push()
+
+    // Cloned, dirty: pull blocked, push allowed when branch has commits
+    r.status = RepoStatus {
+        checked: true
+        cloned: true
+        branch: "main"
+        detached: false
+        has_commits: true
+        dirty_count: 2u64
+    }
+    assert !r.can_pull()
+    assert r.can_push()
+
+    // Detached HEAD: push blocked
+    r.status.detached = true
+    r.status.dirty_count = 0u64
+    assert r.can_pull()
+    assert !r.can_push()
+}
+
+test "split_head_commit separates sha and subject" {
+    let (sha, msg) = split_head_commit("8dd76c5 Record initial setup")
+    assert sha == "8dd76c5"
+    assert msg == "Record initial setup"
+
+    let (sha2, msg2) = split_head_commit("(no commits)")
+    assert sha2 == ""
+    assert msg2 == "(no commits)"
+}
+
+test "headless UI renders dark, light, drawer, and auth dialog" {
+    let cfg = AppConfig {
+        version: 1u64
+        theme: "dark"
+        desktop_notifications: true
+        repos: sample_repos()
+    }
+    let s = AppState.from_config("/Users/dev", move cfg)
+    s.repos[0u64].status = RepoStatus {
+        checked: true
+        cloned: true
+        branch: "main"
+        detached: false
+        has_commits: true
+        head_short: "a1b2c3d Initial commit"
+        dirty_count: 2u64
+        dirty_files: [" M README.md", "?? notes.txt"]
+        recent_commits: ["a1b2c3d Initial commit"]
+    }
+    s.repos[0u64].push_log(.Step, "==> Pulling alpha (Linux -> Mac)")
+    s.repos[0u64].push_log(.Ok, "HEAD: a1b2c3d Initial commit")
+
+    let scene = ui.Scene.new<Msg>(980.0, 660.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let k1 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
+    assert !(k1 is ui.engine.FrameKind.Idle)
+
+    // Switch to light mode + open Add drawer + open Auth dialog
+    s.theme = .Light
+    s.active_tab = .Changes
+    s.repo_form.mode = .Add
+    s.auth_dialog.open = true
+    s.auth_dialog.host = "dev@example.local"
+    s.auth_dialog.reason = "Enter password once for session."
+    let _ = s.toasts.push(.Success, "Pulled alpha", "main", 3000u32, true)
+    scene.invalidate()
+    let k2 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
+    assert !(k2 is ui.engine.FrameKind.Idle)
+}
+
+test "inspect_local_status reads real git repository" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("syncer-git-")?
+        let repo_dir = "${tmp.path()}/demo"
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        // Before git init: not cloned
+        let s0 = inspect_local_status(repo_dir)
+        assert s0.checked
+        assert !s0.cloned
+
+        // Create repo + initial commit
+        std.sys.Fs.make_dir_all(repo_dir)?
+        assert run_cmd("git", ["-C", repo_dir.clone(), "init", "-b", "main"], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", repo_dir.clone(), "config", "user.email", "test@syncer.local"], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", repo_dir.clone(), "config", "user.name", "Syncer Test"], "", 10u64, .None).ok
+        let hello = std.bytes.of_str("hello\n")
+        std.sys.Fs.write("$repo_dir/hello.txt", hello)?
+        assert run_cmd("git", ["-C", repo_dir.clone(), "add", "hello.txt"], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", repo_dir.clone(), "commit", "-m", "initial commit"], "", 10u64, .None).ok
+
+        let s1 = inspect_local_status(repo_dir)
+        assert s1.cloned
+        assert s1.branch == "main"
+        assert !s1.detached
+        assert s1.has_commits
+        assert s1.dirty_count == 0u64
+        assert s1.head_short.contains("initial commit")
+
+        // Introduce dirty edit
+        let modified = std.bytes.of_str("hello modified\n")
+        std.sys.Fs.write("$repo_dir/hello.txt", modified)?
+        let s2 = inspect_local_status(repo_dir)
+        assert s2.dirty_count == 1u64
+    }
+}

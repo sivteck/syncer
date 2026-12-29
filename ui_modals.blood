@@ -1,0 +1,184 @@
+namespace syncer
+
+pub fn draw_overlays(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    // 1. Add / Edit Repository Right Drawer
+    let form_open = !(s.repo_form.mode is .Closed)
+    let form_title = if s.repo_form.mode is .Edit { "Edit Repository" } else { "Add Repository" }
+    ui.kit.drawer(
+        mut v,
+        "repo_drawer",
+        form_open,
+        form_title,
+        s.theme,
+        ui.kit.DrawerSpec { edge: .Right, size: 400.0, dismiss_on_scrim: true, dismiss_on_escape: true },
+        Msg.CloseRepoForm,
+        |mut v| {
+            draw_repo_form_body(mut v, s, p)
+        },
+    )
+
+    // 2. SSH Password Authentication Dialog
+    ui.kit.dialog(
+        mut v,
+        "ssh_auth_dialog",
+        s.auth_dialog.open,
+        "SSH Authentication",
+        s.theme,
+        Msg.AuthCancel,
+        |mut v| {
+            draw_auth_dialog_body(mut v, s, p)
+        },
+    )
+
+    // 3. Delete Repository Confirmation Dialog
+    ui.kit.dialog(
+        mut v,
+        "delete_dialog",
+        s.confirm_delete,
+        "Remove Repository?",
+        s.theme,
+        Msg.CancelDeleteRepo,
+        |mut v| {
+            let msg_st = v.style(ui.Style {
+                font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+                color: .Some(p.text_secondary)
+            })
+            v.text("del_msg", "This removes the repository from Syncer's list only. Your local and Linux files will not be deleted.", msg_st)
+            v.row("del_actions", ui.Box { h: .Hug, gap: 8.0, justify: .End }, |mut v| {
+                draw_toolbar_btn(mut v, "del_cancel", "", "Cancel", p, false, Msg.CancelDeleteRepo)
+                draw_solid_btn(mut v, "del_confirm", "Remove", p.danger_top, p.danger_bot, p, false, Msg.ConfirmDeleteRepo)
+            })
+        },
+    )
+
+    // 4. Non-blocking Toast Stack pinned bottom-right
+    if !s.toasts.is_empty() {
+        let overlay_st = v.style(ui.Style {
+            overlay: true
+            blocks_input: false
+            pad: ui.Insets.all(18.0)
+        })
+        v.col("toast_layer", ui.Box { style: overlay_st, w: .Fill, h: .Fill, justify: .End, align: .End }, |mut v| {
+            ui.kit.toast_stack(mut v, "toasts", s.toasts.items(), s.theme, |id| Msg.DismissToast { id })
+        })
+    }
+}
+
+priv fn draw_repo_form_body(mut v: ui.View<Msg>, s: AppState, p: Palette) {
+    let lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+        color: .Some(p.text_secondary)
+        text_trim: .Cap
+    })
+
+    v.col("form_fields", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }, |mut v| {
+        if !s.repo_form.error.is_empty() {
+            ui.kit.callout(mut v, "form_err", .Danger, "", s.repo_form.error, s.theme)
+        }
+
+        v.col("f_name_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+            v.text("lbl_name", "Display Name", lbl_st)
+            ui.kit.field(mut v, "f_name", "e.g. my-app", s.repo_form.name_field, s.theme, |move change| {
+                Msg.FormNameChange { change }
+            })
+        })
+
+        v.col("f_host_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+            v.text("lbl_host", "Remote SSH Host", lbl_st)
+            ui.kit.field(mut v, "f_host", "user@host or user@192.168.1.10", s.repo_form.host_field, s.theme, |move change| {
+                Msg.FormHostChange { change }
+            })
+        })
+
+        v.col("f_remote_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+            v.text("lbl_remote", "Remote Repo Path (Linux)", lbl_st)
+            ui.kit.field(mut v, "f_remote", "/home/user/my-app", s.repo_form.remote_field, s.theme, |move change| {
+                Msg.FormRemoteChange { change }
+            })
+        })
+
+        v.col("f_local_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+            v.row("lbl_local_row", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }, |mut v| {
+                v.text("lbl_local", "Local Repo Path (Mac)", lbl_st)
+                draw_ghost_btn(mut v, "pick_folder", "folder", "Browse...", p, false, Msg.PickLocalFolder)
+            })
+            ui.kit.field(mut v, "f_local", "~/my_repo", s.repo_form.local_field, s.theme, |move change| {
+                Msg.FormLocalChange { change }
+            })
+        })
+
+        draw_hairline(mut v, "form_div", p)
+
+        v.row("form_actions", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }, |mut v| {
+            if s.repo_form.mode is .Edit {
+                draw_solid_btn(mut v, "btn_del", "Remove", p.danger_top, p.danger_bot, p, false, Msg.RequestDeleteRepo)
+            } else {
+                v.spacer("sp_l", .Fixed { pt: 1.0 }, .Fixed { pt: 1.0 })
+            }
+
+            v.row("form_right_btns", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                draw_toolbar_btn(mut v, "btn_cancel", "", "Cancel", p, false, Msg.CloseRepoForm)
+                let save_lbl = if s.repo_form.mode is .Edit { "Save Changes" } else { "Add Repository" }
+                draw_solid_btn(mut v, "btn_save", save_lbl, p.push_top, p.push_bot, p, false, Msg.SaveRepoForm)
+            })
+        })
+    })
+}
+
+priv fn draw_auth_dialog_body(mut v: ui.View<Msg>, s: AppState, p: Palette) {
+    let info_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(p.text_secondary)
+    })
+    let host_chip_st = v.style(ui.Style {
+        bg: .Some(p.card_elevated)
+        border_w: 1.0
+        border: .Some(p.border_subtle)
+        corners: .Squircle
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+
+    v.row("auth_host_row", ui.Box { style: host_chip_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+        draw_symbol(mut v, "ico", "lock.shield.fill", 14.0, 13.0, 1u8, p.accent)
+        let host_st = v.style(ui.Style {
+            font: ui.Font.sized(12.5, ui.FACE_MONO)
+            color: .Some(p.text)
+            text_trim: .Cap
+        })
+        v.text("auth_host", s.auth_dialog.host, host_st)
+    })
+
+    v.text("auth_reason", s.auth_dialog.reason, info_st)
+
+    if !s.auth_dialog.error.is_empty() {
+        ui.kit.callout(mut v, "auth_err", .Danger, "", s.auth_dialog.error, s.theme)
+    }
+
+    ui.kit.field(
+        mut v,
+        "auth_pw",
+        "SSH password (entered once for 10m session)",
+        s.auth_dialog.password_field,
+        s.theme,
+        |move change| Msg.AuthPassChange { change },
+    )
+
+    ui.kit.switch(
+        mut v,
+        "auth_kc",
+        "Remember password in macOS Keychain",
+        s.auth_dialog.save_keychain,
+        Msg.AuthToggleKeychain,
+        s.theme,
+    )
+
+    v.row("auth_btns", ui.Box { h: .Hug, gap: 8.0, justify: .End, align: .Center }, |mut v| {
+        if s.auth_dialog.submitting {
+            ui.kit.spinner(mut v, "auth_spin", 14.0, p.accent)
+        }
+        draw_toolbar_btn(mut v, "auth_cancel", "", "Cancel", p, s.auth_dialog.submitting, Msg.AuthCancel)
+        let sub_lbl = if s.auth_dialog.submitting { "Connecting..." } else { "Connect & Continue" }
+        draw_solid_btn(mut v, "auth_submit", sub_lbl, p.push_top, p.push_bot, p, s.auth_dialog.submitting, Msg.AuthSubmit)
+    })
+}

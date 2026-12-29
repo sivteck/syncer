@@ -1,0 +1,363 @@
+namespace syncer
+
+pub struct CmdResult {
+    ok: bool
+    code: u8
+    stdout: str
+    stderr: str
+    timed_out: bool
+}
+
+pub enum SshConnectOutcome {
+    Connected { sock: str }
+    NeedsAuth { reason: str }
+    Failed { error: str }
+}
+
+@overflow(wrap)
+pub fn fnv1a_32(s: str) -> u32 {
+    let h: u32 = 2166136261u32
+    for i in 0u64..s.len() {
+        h = h ^ s.byte(i).to_u32()
+        h = h * 16777619u32
+    }
+    h
+}
+
+pub fn hex_u32(v: u32) -> str {
+    let digits = "0123456789abcdef"
+    let b = std.bytes.Bytes.with_capacity(8u64)
+    let shift: u32 = 28u32
+    loop {
+        let nibble = ((v >> shift) & 15u32).to_u64()
+        b.push_byte(digits.byte(nibble))
+        if shift == 0u32 { break }
+        shift -= 4u32
+    }
+    b.to_str() ?? "00000000"
+}
+
+pub fn ssh_socket_path(pid: u32, host: str) -> str {
+    let h = hex_u32(fnv1a_32(host))
+    "/tmp/syncer-${pid}-${h}.sock"
+}
+
+pub fn shell_single_quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    out.push_byte('\'')
+    for i in 0u64..s.len() {
+        let ch = s.byte(i)
+        if ch == '\'' {
+            out.push_str("'\\''")
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    out.push_byte('\'')
+    out.to_str() ?? "''"
+}
+
+pub fn git_ssh_command(sock: str) -> str {
+    let q = shell_single_quote(sock)
+    "ssh -o ControlMaster=no -o ControlPath=$q"
+}
+
+pub fn build_remote_prep_script(remote_repo: str, branch: str) -> str {
+    let q_repo = shell_single_quote(remote_repo)
+    let q_git = shell_single_quote("$remote_repo/.git")
+    let q_ref = shell_single_quote("refs/heads/$branch")
+    let s = "if [ ! -d $q_git ]; then "
+    s.push("echo '  Remote repo not found; creating $remote_repo' >&2; ")
+    s.push("mkdir -p $q_repo && cd $q_repo && git init -q && git symbolic-ref HEAD $q_ref; ")
+    s.push("fi && cd $q_repo && git config --local receive.denyCurrentBranch updateInstead")
+    s
+}
+
+pub fn run_cmd(
+    program: str,
+    args: [str],
+    cwd: str,
+    timeout_secs: u64,
+    move env: Option<Vec<str>>,
+) -> CmdResult needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    if timeout_secs > 0u64 {
+        std.sys.timeout(mut cmd, timeout_secs * 1000000000u64)
+    }
+    if move env is .Some(entries) {
+        cmd.env = .Some(move entries)
+    }
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        let (ok, code) = match out.status {
+            .Code { code } => (code == 0u8, code)
+            .Signal { .. } => (false, 128u8)
+            .Unknown => (false, 1u8)
+        }
+        CmdResult {
+            ok
+            code
+            stdout: out.stdout
+            stderr: out.stderr
+            timed_out: out.timed_out
+        }
+    } catch {
+        std.sys.IoError { path, kind } => {
+            CmdResult {
+                ok: false
+                code: 127u8
+                stdout: ""
+                stderr: "Failed to run $path: ${kind.message()}"
+                timed_out: false
+            }
+        }
+    }
+}
+
+pub fn ssh_check_alive(host: str, sock: str) -> bool needs { std.sys.Process } {
+    let res = run_cmd(
+        "ssh",
+        ["-O", "check", "-o", "ControlPath=$sock", host.clone()],
+        "",
+        5u64,
+        .None,
+    )
+    res.ok
+}
+
+pub fn ssh_disconnect(host: str, sock: str) needs { std.sys.Process, std.sys.Fs } {
+    let _ = run_cmd(
+        "ssh",
+        ["-O", "exit", "-o", "ControlPath=$sock", host.clone()],
+        "",
+        5u64,
+        .None,
+    )
+    let _ = try std.sys.Fs.remove(sock)
+}
+
+priv fn make_env_with(base_env: [str], extra: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in base_env {
+        let skip = false
+        for ex in extra {
+            if env_key(ex) is .Some(k) {
+                if entry.starts_with("$k=") {
+                    skip = true
+                }
+            }
+        }
+        if !skip {
+            out.push(entry.clone())
+        }
+    }
+    for ex in extra {
+        out.push(ex.clone())
+    }
+    out
+}
+
+priv fn env_key(entry: str) -> Option<str> {
+    let pos = try { entry.find("=")? } catch { NotFound => return .None }
+    if pos == 0u64 { return .None }
+    let k: view str = entry[0u64..pos]
+    .Some(k.to_owned())
+}
+
+pub fn is_ssh_auth_failure(stderr: str) -> bool {
+    stderr.contains("Permission denied") ||
+    stderr.contains("Authentication failed") ||
+    stderr.contains("Too many authentication failures") ||
+    stderr.contains("no more authentication methods")
+}
+
+pub fn ssh_connect(
+    host: str,
+    sock: str,
+    password: Option<str>,
+    self_exe: str,
+    base_env: [str],
+) -> SshConnectOutcome needs { std.sys.Process, std.sys.Fs } {
+    if ssh_check_alive(host, sock) {
+        return .Connected { sock: sock.clone() }
+    }
+
+    // Remove any stale socket file first.
+    let _ = try std.sys.Fs.remove(sock)
+
+    let err_file = "${sock}.err"
+    let _ = try std.sys.Fs.remove(err_file)
+
+    let q_sock = shell_single_quote(sock)
+    let q_host = shell_single_quote(host)
+    let q_err = shell_single_quote(err_file)
+
+    // Redirect stdout/stderr away from pipes so `ssh -MNf` daemonizing doesn't
+    // hold our captured pipe FDs open after authenticating!
+    let shell_cmd = if password is .Some(_) {
+        "ssh -MNf -o ConnectTimeout=10 -o NumberOfPasswordPrompts=1 -o StrictHostKeyChecking=accept-new -o ControlMaster=yes -o ControlPath=$q_sock -o ControlPersist=10m $q_host </dev/null >/dev/null 2>$q_err"
+    } else {
+        "ssh -MNf -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -o ControlMaster=yes -o ControlPath=$q_sock -o ControlPersist=10m $q_host </dev/null >/dev/null 2>$q_err"
+    }
+
+    let custom_env: Option<Vec<str>> = if password is .Some(pw) {
+        .Some(make_env_with(
+            base_env,
+            [
+                "SSH_ASKPASS=$self_exe",
+                "SSH_ASKPASS_REQUIRE=force",
+                "DISPLAY=:0",
+                "SYNCER_ASKPASS_MODE=1",
+                "SYNCER_ASKPASS_SECRET=$pw",
+            ],
+        ))
+    } else {
+        .None
+    }
+
+    let res = run_cmd("/bin/sh", ["-c", shell_cmd], "", 20u64, move custom_env)
+    let err_opt: Option<str> = try { .Some(std.sys.Fs.read_text(err_file)?) } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+    let _ = try std.sys.Fs.remove(err_file)
+
+    let combined_err = (err_opt ?? res.stderr).trim()
+    if combined_err.is_empty() {
+        combined_err = res.stderr.trim()
+    }
+
+    if res.ok && ssh_check_alive(host, sock) {
+        return .Connected { sock: sock.clone() }
+    }
+
+    if res.timed_out {
+        return .Failed { error: "Timed out connecting to $host" }
+    }
+
+    if is_ssh_auth_failure(combined_err) {
+        let reason = if password is .Some(_) {
+            "Authentication failed for $host — check your password and try again."
+        } else {
+            "SSH key authentication unavailable for $host — enter password once for this session."
+        }
+        return .NeedsAuth { reason }
+    }
+
+    let msg = if combined_err.is_empty() {
+        "Could not connect to $host (exit ${res.code})"
+    } else {
+        combined_err
+    }
+    .Failed { error: msg }
+}
+
+pub fn inspect_local_status(local_repo: str) -> RepoStatus needs { std.sys.Process, std.sys.Fs } {
+    let git_dir = "$local_repo/.git"
+    let has_git = try { std.sys.Fs.exists(git_dir)? } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !has_git {
+        return RepoStatus {
+            checked: true
+            cloned: false
+        }
+    }
+
+    let sym = run_cmd("git", ["-C", local_repo.clone(), "symbolic-ref", "--quiet", "--short", "HEAD"], "", 10u64, .None)
+    let branch = sym.stdout.trim()
+    let detached = !sym.ok || branch.is_empty()
+    if detached {
+        let cur = run_cmd("git", ["-C", local_repo.clone(), "branch", "--show-current"], "", 10u64, .None)
+        let cur_b = cur.stdout.trim()
+        if !cur_b.is_empty() {
+            branch = cur_b
+            detached = false
+        } else {
+            branch = "detached"
+        }
+    }
+
+    let head_ok = run_cmd("git", ["-C", local_repo.clone(), "rev-parse", "--verify", "HEAD"], "", 10u64, .None).ok
+    let head_short = if head_ok {
+        let h = run_cmd("git", ["-C", local_repo.clone(), "log", "-1", "--oneline"], "", 10u64, .None)
+        let t = h.stdout.trim()
+        if t.is_empty() { "(no commits)" } else { t }
+    } else {
+        "(no commits)"
+    }
+
+    let recent_commits: Vec<str> = []
+    if head_ok {
+        let log_res = run_cmd("git", ["-C", local_repo.clone(), "log", "-6", "--oneline"], "", 10u64, .None)
+        for line in log_res.stdout.lines() {
+            let trimmed = line.trim()
+            if !trimmed.is_empty() {
+                recent_commits.push(move trimmed)
+            }
+        }
+    }
+
+    let porcelain = run_cmd("git", ["-C", local_repo.clone(), "status", "--porcelain"], "", 10u64, .None)
+    let dirty_files: Vec<str> = []
+    for line in porcelain.stdout.lines() {
+        if !line.trim().is_empty() {
+            dirty_files.push(line.clone())
+        }
+    }
+
+    let shallow_res = run_cmd("git", ["-C", local_repo.clone(), "rev-parse", "--is-shallow-repository"], "", 10u64, .None)
+    let is_shallow = shallow_res.ok && shallow_res.stdout.trim() == "true"
+
+    RepoStatus {
+        checked: true
+        cloned: true
+        branch
+        detached
+        has_commits: head_ok
+        head_short
+        is_shallow
+        dirty_count: dirty_files.len()
+        dirty_files
+        recent_commits
+    }
+}
+
+pub fn format_cmd_output_lines(stdout: str, stderr: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    for line in stdout.lines() {
+        let t = line.trim()
+        if !t.is_empty() {
+            lines.push(move t)
+        }
+    }
+    for line in stderr.lines() {
+        let t = line.trim()
+        if !t.is_empty() {
+            lines.push(move t)
+        }
+    }
+    lines
+}
+
+pub fn first_error_line(stderr: str, stdout: str, fallback: str) -> str {
+    for line in stderr.lines() {
+        let t = line.trim()
+        if !t.is_empty() {
+            return t
+        }
+    }
+    for line in stdout.lines() {
+        let t = line.trim()
+        if !t.is_empty() {
+            return t
+        }
+    }
+    fallback.clone()
+}

@@ -1,0 +1,64 @@
+namespace syncer
+
+pub extern service TraySys {
+    @target(os = "macos")
+    fn install() -> i32 = "syncer_tray_install"
+
+    @target(os = "macos")
+    fn poll_cmd() -> u32 = "syncer_tray_poll_cmd"
+
+    @target(os = "macos")
+    fn set_status(text: [u8]) = "syncer_tray_set_status"
+
+    @target(os = "macos")
+    fn remove() = "syncer_tray_remove"
+}
+
+@derive(Copy, Eq, Show)
+pub enum TrayCmd {
+    None
+    PullAll
+    PushAll
+    RefreshAll
+    Quit
+}
+
+pub service TrayHost {
+    fn install() -> i32
+    fn poll_cmd() -> TrayCmd
+    fn set_status(text: str)
+    fn remove()
+}
+
+pub layer TrayHost.Live: TrayHost needs { TraySys } {
+    fn install() -> i32 {
+        if !(std.os.target() is .MacOs) { return -1i32 }
+        TraySys.install()
+    }
+    fn poll_cmd() -> TrayCmd {
+        if !(std.os.target() is .MacOs) { return .None }
+        match TraySys.poll_cmd() {
+            1u32 => .PullAll
+            2u32 => .PushAll
+            3u32 => .RefreshAll
+            4u32 => .Quit
+            _ => .None
+        }
+    }
+    fn set_status(text: str) {
+        if !(std.os.target() is .MacOs) { return }
+        let bytes = std.bytes.of_str(text)
+        TraySys.set_status(bytes.view_of())
+    }
+    fn remove() {
+        if !(std.os.target() is .MacOs) { return }
+        TraySys.remove()
+    }
+}
+
+pub layer TrayHost.Noop: TrayHost {
+    fn install() -> i32 { -1i32 }
+    fn poll_cmd() -> TrayCmd { .None }
+    fn set_status(_text: str) {}
+    fn remove() {}
+}
