@@ -1579,10 +1579,72 @@ test "ui smoke: Diverged Branches card and inline backup-reset confirm render cl
     let k1 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
     assert !(k1 is ui.engine.FrameKind.Idle)
 
-    // Render inline confirm strip in Light Mode
+    // Render inline Backup & Reset confirm strip in Light Mode
     s.confirm_reset_repo_id = s.repos[0u64].config.id.clone()
+    s.confirm_reset_mode = .BackupReset
     s.theme = .Light
     scene.invalidate()
     let k2 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
     assert !(k2 is ui.engine.FrameKind.Idle)
+
+    // Render inline Discard & Reset confirm strip in Dark Mode
+    s.confirm_reset_mode = .DiscardReset
+    s.theme = .Dark
+    scene.invalidate()
+    let k3 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
+    assert !(k3 is ui.engine.FrameKind.Idle)
+}
+
+test "integration: discard_and_reset_to_fetch_head discards commits and edits without backup branch" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("syncer-discard-test-")?
+        defer { let _ = try tmp.close() }
+        let base = tmp.path()
+        let linux_repo = "$base/linux"
+        let mac_repo = "$base/mac"
+        std.sys.Fs.make_dir_all(linux_repo)?
+
+        assert run_cmd("git", ["init", "-b", "main", "--", linux_repo.clone()], "", 15u64, .None).ok
+        assert run_cmd("git", ["-C", linux_repo.clone(), "config", "user.email", "t@example.com"], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", linux_repo.clone(), "config", "user.name", "Tester"], "", 10u64, .None).ok
+        std.sys.write_text("$linux_repo/.gitignore", "*.ignored\n")?
+        std.sys.write_text("$linux_repo/app.txt", "base\n")?
+        assert run_cmd("git", ["-C", linux_repo.clone(), "add", "."], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", linux_repo.clone(), "commit", "-m", "base"], "", 10u64, .None).ok
+
+        assert run_cmd("git", ["clone", "--", linux_repo.clone(), mac_repo.clone()], "", 15u64, .None).ok
+        assert run_cmd("git", ["-C", mac_repo.clone(), "config", "user.email", "t@example.com"], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", mac_repo.clone(), "config", "user.name", "Tester"], "", 10u64, .None).ok
+
+        // Linux advances
+        std.sys.write_text("$linux_repo/app.txt", "linux v2\n")?
+        assert run_cmd("git", ["-C", linux_repo.clone(), "add", "."], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", linux_repo.clone(), "commit", "-m", "linux v2"], "", 10u64, .None).ok
+        let linux_sha = run_cmd("git", ["-C", linux_repo.clone(), "rev-parse", "HEAD"], "", 10u64, .None).stdout.trim()
+
+        // Mac diverges + adds uncommitted modification + untracked file + gitignored file
+        std.sys.write_text("$mac_repo/mac_only.txt", "discard me\n")?
+        assert run_cmd("git", ["-C", mac_repo.clone(), "add", "."], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", mac_repo.clone(), "commit", "-m", "mac commit to discard"], "", 10u64, .None).ok
+        std.sys.write_text("$mac_repo/app.txt", "dirty edit\n")?
+        std.sys.write_text("$mac_repo/untracked.txt", "junk\n")?
+        std.sys.write_text("$mac_repo/keep.ignored", "keep ignored\n")?
+
+        assert run_cmd("git", ["-C", mac_repo.clone(), "fetch", "--", linux_repo.clone(), "main"], "", 15u64, .None).ok
+        let (ok, err) = discard_and_reset_to_fetch_head(mac_repo)
+        assert ok
+        assert err.is_empty()
+
+        let new_head = run_cmd("git", ["-C", mac_repo.clone(), "rev-parse", "HEAD"], "", 10u64, .None).stdout.trim()
+        assert new_head == linux_sha
+        let st = inspect_local_status(mac_repo)
+        assert st.dirty_count == 0u64
+        assert std.sys.Fs.read_text("$mac_repo/app.txt")? == "linux v2\n"
+        assert !std.sys.Fs.exists("$mac_repo/mac_only.txt")?
+        assert !std.sys.Fs.exists("$mac_repo/untracked.txt")?
+        assert std.sys.Fs.exists("$mac_repo/keep.ignored")?
+        // Must NOT create any backup-mac-* branch
+        let branches = run_cmd("git", ["-C", mac_repo.clone(), "branch", "--list", "backup-mac-*"], "", 10u64, .None).stdout.trim()
+        assert branches.is_empty()
+    }
 }

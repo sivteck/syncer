@@ -124,6 +124,7 @@ pub enum PendingAction {
     PreviewPull
     PreviewPush
     ResetToRemote
+    DiscardToRemote
     RebaseOntoRemote
     MergeRemote
 }
@@ -141,6 +142,7 @@ pub enum WorkerReq {
     PushRepo { target: RepoConfig }
     PreviewRsync { target: RepoConfig, pull: bool }
     ResetToRemoteWithBackup { target: RepoConfig }
+    DiscardAndUseRemote { target: RepoConfig }
     RebaseOntoRemote { target: RepoConfig }
     MergeRemote { target: RepoConfig }
     ConnectHost { host: str, password: Option<str>, retry_repo_id: str, retry_action: PendingAction }

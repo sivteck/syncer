@@ -651,3 +651,28 @@ pub fn backup_and_reset_to_fetch_head(
     }
     (true, backup_name, "")
 }
+
+/// Discards local-only commits, uncommitted tracked modifications, and untracked files
+/// (keeping .gitignored files) and resets the current branch to FETCH_HEAD without creating
+/// a backup branch.
+pub fn discard_and_reset_to_fetch_head(
+    local_repo: str,
+) -> (bool, str) needs { std.sys.Process, std.sys.Fs } {
+    let pre = inspect_local_status(local_repo)
+    if !pre.cloned {
+        return (false, "Repository is not cloned locally.")
+    }
+
+    let rst_res = run_cmd("git", ["-C", local_repo.clone(), "reset", "--hard", "FETCH_HEAD"], "", 30u64, .None)
+    if !rst_res.ok {
+        let err = first_error_line(rst_res.stderr, rst_res.stdout, "git reset --hard FETCH_HEAD failed")
+        return (false, err)
+    }
+
+    let cln_res = run_cmd("git", ["-C", local_repo.clone(), "clean", "-fd"], "", 30u64, .None)
+    if !cln_res.ok {
+        let err = first_error_line(cln_res.stderr, cln_res.stdout, "git clean -fd failed")
+        return (false, err)
+    }
+    (true, "")
+}

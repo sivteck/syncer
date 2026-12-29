@@ -14,6 +14,13 @@ pub enum DetailTab {
 }
 
 @derive(Copy, Eq, Show)
+pub enum ResetConfirmMode {
+    None
+    BackupReset
+    DiscardReset
+}
+
+@derive(Copy, Eq, Show)
 pub enum RepoFormMode {
     Closed
     Add
@@ -63,6 +70,7 @@ pub struct AppState {
     auth_dialog: AuthDialog = AuthDialog {}
     confirm_delete: bool = false
     confirm_reset_repo_id: str = ""
+    confirm_reset_mode: ResetConfirmMode = .None
     toasts: ui.kit.ToastQueue = ui.kit.ToastQueue.new()
     pending_retries: Vec<PendingJob> = []
     authenticating_hosts: Vec<str> = []
@@ -107,8 +115,10 @@ pub enum Msg {
     PreviewPullSelected
     PreviewPushSelected
     RequestResetToRemote
+    RequestDiscardToRemote
     CancelResetToRemote
     ConfirmResetToRemote
+    ConfirmDiscardToRemote
     RebaseSelectedOntoRemote
     MergeSelectedFromRemote
     PullAll

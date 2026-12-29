@@ -218,6 +218,7 @@ pub fn update_app(
         .SelectRepo { id } => {
             s.selected_id = move id
             s.confirm_reset_repo_id = ""
+            s.confirm_reset_mode = .None
         }
         .MoveSelectedUp => {
             if s.selected_index() is .Some(ix) {
@@ -300,25 +301,43 @@ pub fn update_app(
         .RequestResetToRemote => {
             if s.selected_index() is .Some(ix) {
                 s.confirm_reset_repo_id = s.repos[ix].config.id.clone()
+                s.confirm_reset_mode = .BackupReset
+            }
+        }
+        .RequestDiscardToRemote => {
+            if s.selected_index() is .Some(ix) {
+                s.confirm_reset_repo_id = s.repos[ix].config.id.clone()
+                s.confirm_reset_mode = .DiscardReset
             }
         }
         .CancelResetToRemote => {
             s.confirm_reset_repo_id = ""
+            s.confirm_reset_mode = .None
         }
         .ConfirmResetToRemote => {
             s.confirm_reset_repo_id = ""
+            s.confirm_reset_mode = .None
             if s.selected_index() is .Some(ix) {
                 queue_resolve_index(mut s, ix, .ResetToRemote, req_sink)
             }
         }
+        .ConfirmDiscardToRemote => {
+            s.confirm_reset_repo_id = ""
+            s.confirm_reset_mode = .None
+            if s.selected_index() is .Some(ix) {
+                queue_resolve_index(mut s, ix, .DiscardToRemote, req_sink)
+            }
+        }
         .RebaseSelectedOntoRemote => {
             s.confirm_reset_repo_id = ""
+            s.confirm_reset_mode = .None
             if s.selected_index() is .Some(ix) {
                 queue_resolve_index(mut s, ix, .RebaseOntoRemote, req_sink)
             }
         }
         .MergeSelectedFromRemote => {
             s.confirm_reset_repo_id = ""
+            s.confirm_reset_mode = .None
             if s.selected_index() is .Some(ix) {
                 queue_resolve_index(mut s, ix, .MergeRemote, req_sink)
             }
@@ -645,7 +664,7 @@ priv fn queue_preview_index(mut s: AppState, ix: u64, pull: bool, req_sink: std.
 priv fn queue_resolve_index(mut s: AppState, ix: u64, action: PendingAction, req_sink: std.sync.Sink<WorkerReq>) {
     if ix >= s.repos.len() || s.repos[ix].is_busy() { return }
     if s.repos[ix].config.is_rsync() { return }
-    if s.repos[ix].status.cloned && s.repos[ix].status.dirty_count > 0u64 {
+    if !(action is .DiscardToRemote) && s.repos[ix].status.cloned && s.repos[ix].status.dirty_count > 0u64 {
         let _ = s.toasts.push(
             .Warning,
             "Working tree dirty",
@@ -658,6 +677,7 @@ priv fn queue_resolve_index(mut s: AppState, ix: u64, action: PendingAction, req
     s.repos[ix].op = .Pulling
     s.repos[ix].op_detail = match action {
         .ResetToRemote => "Saving backup & resetting to Linux..."
+        .DiscardToRemote => "Discarding local changes & resetting to Linux..."
         .RebaseOntoRemote => "Rebasing onto Linux..."
         .MergeRemote => "Merging Linux commits..."
         _ => "Resolving..."
@@ -667,6 +687,7 @@ priv fn queue_resolve_index(mut s: AppState, ix: u64, action: PendingAction, req
     let rc = s.repos[ix].config.clone()
     match action {
         .ResetToRemote => { let _ = req_sink.try_send(.ResetToRemoteWithBackup { target: move rc }) }
+        .DiscardToRemote => { let _ = req_sink.try_send(.DiscardAndUseRemote { target: move rc }) }
         .RebaseOntoRemote => { let _ = req_sink.try_send(.RebaseOntoRemote { target: move rc }) }
         .MergeRemote => { let _ = req_sink.try_send(.MergeRemote { target: move rc }) }
         _ => ()
@@ -783,7 +804,7 @@ priv fn drain_worker_events(
                                 .Push => queue_push_index(mut s, ix, req_sink)
                                 .PreviewPull => queue_preview_index(mut s, ix, true, req_sink)
                                 .PreviewPush => queue_preview_index(mut s, ix, false, req_sink)
-                                .ResetToRemote | .RebaseOntoRemote | .MergeRemote => queue_resolve_index(mut s, ix, pj.action, req_sink)
+                                .ResetToRemote | .DiscardToRemote | .RebaseOntoRemote | .MergeRemote => queue_resolve_index(mut s, ix, pj.action, req_sink)
                                 _ => ()
                             }
                         }
@@ -901,7 +922,7 @@ priv fn drain_worker_events(
                                 .Push => queue_push_index(mut s, ix, req_sink)
                                 .PreviewPull => queue_preview_index(mut s, ix, true, req_sink)
                                 .PreviewPush => queue_preview_index(mut s, ix, false, req_sink)
-                                .ResetToRemote | .RebaseOntoRemote | .MergeRemote => queue_resolve_index(mut s, ix, retry_action, req_sink)
+                                .ResetToRemote | .DiscardToRemote | .RebaseOntoRemote | .MergeRemote => queue_resolve_index(mut s, ix, retry_action, req_sink)
                                 _ => ()
                             }
                         }

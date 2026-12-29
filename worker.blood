@@ -51,7 +51,7 @@ pub fn run_worker(
                             emit(res_sink, .RepoLog { repo_id: retry_repo_id.clone(), level: .Err, text: "[ERROR] $error" })
                             let st = RepoStatus {}
                             let op = match retry_action {
-                                .Pull | .ResetToRemote | .RebaseOntoRemote | .MergeRemote => RepoOp.Pulling
+                                .Pull | .ResetToRemote | .DiscardToRemote | .RebaseOntoRemote | .MergeRemote => RepoOp.Pulling
                                 .Push => RepoOp.Pushing
                                 .PreviewPull | .PreviewPush => RepoOp.Previewing
                                 _ => RepoOp.Idle
@@ -104,6 +104,10 @@ pub fn run_worker(
             .ResetToRemoteWithBackup { target } => {
                 askpass_seq += 1u64
                 handle_reset_to_remote_with_backup(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target)
+            }
+            .DiscardAndUseRemote { target } => {
+                askpass_seq += 1u64
+                handle_discard_and_use_remote(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target)
             }
             .RebaseOntoRemote { target } => {
                 askpass_seq += 1u64
@@ -183,7 +187,7 @@ priv fn ensure_ssh_for_op(
             emit(res_sink, .HostUpdated { host: host.clone(), conn: .Error, detail: error.clone() })
             emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $error" })
             let op = match action {
-                .Pull | .ResetToRemote | .RebaseOntoRemote | .MergeRemote => RepoOp.Pulling
+                .Pull | .ResetToRemote | .DiscardToRemote | .RebaseOntoRemote | .MergeRemote => RepoOp.Pulling
                 .Push => RepoOp.Pushing
                 .PreviewPull | .PreviewPush => RepoOp.Previewing
                 _ => RepoOp.Idle
@@ -576,6 +580,7 @@ priv fn fetch_fresh_for_resolution(
     askpass_seq: u64,
     target: RepoConfig,
     pending: PendingAction,
+    allow_dirty: bool,
 ) -> Option<(str, RepoStatus)> needs { std.sys.Process, std.sys.Fs, SecHost } {
     let repo_id = target.id.clone()
     let local_repo = target.local_repo.clone()
@@ -600,7 +605,7 @@ priv fn fetch_fresh_for_resolution(
         })
         return .None
     }
-    if pre.dirty_count > 0u64 {
+    if !allow_dirty && pre.dirty_count > 0u64 {
         let err = "Commit or stash ${pre.dirty_count} uncommitted local edit(s) before resolving divergence."
         emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Warn, text: "[WARN] $err" })
         emit(res_sink, .RepoOpFinished {
@@ -662,7 +667,7 @@ priv fn handle_reset_to_remote_with_backup(
     let local_repo = target.local_repo.clone()
 
     let .Some((branch, pre)) = fetch_fresh_for_resolution(
-        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, .ResetToRemote,
+        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, .ResetToRemote, false,
     ) else {
         return
     }
@@ -695,6 +700,53 @@ priv fn handle_reset_to_remote_with_backup(
     })
 }
 
+priv fn handle_discard_and_use_remote(
+    res_sink: std.sync.Sink<WorkerEvent>,
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    askpass_seq: u64,
+    target: RepoConfig,
+) needs { std.sys.Process, std.sys.Fs, SecHost } {
+    let repo_id = target.id.clone()
+    let name = target.name.clone()
+    let local_repo = target.local_repo.clone()
+
+    let .Some((branch, pre)) = fetch_fresh_for_resolution(
+        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, .DiscardToRemote, true,
+    ) else {
+        return
+    }
+
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Step, text: "==> Discarding local Mac commits/edits & resetting $name ($branch) to Linux HEAD" })
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Discarding & resetting to Linux..." })
+
+    let (ok, err_msg) = discard_and_reset_to_fetch_head(local_repo)
+    let post = inspect_local_status(local_repo)
+    if !ok {
+        let div = inspect_divergence(local_repo, branch)
+        if div.diverged { post.divergence = move div }
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err_msg" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id, op: .Pulling, ok: false, warn_only: false, summary: "Discard & reset failed", error: err_msg, status: post
+        })
+        return
+    }
+
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Warn, text: "Discarded previous Mac HEAD (${pre.head_short})" })
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Ok, text: "Reset $branch to Linux HEAD: ${post.head_short}" })
+    emit(res_sink, .RepoOpFinished {
+        repo_id
+        op: .Pulling
+        ok: true
+        warn_only: false
+        summary: "Discarded Mac changes & reset $name to Linux"
+        error: ""
+        status: post
+    })
+}
+
 priv fn handle_rebase_onto_remote(
     res_sink: std.sync.Sink<WorkerEvent>,
     mut active_hosts: Vec<str>,
@@ -709,7 +761,7 @@ priv fn handle_rebase_onto_remote(
     let local_repo = target.local_repo.clone()
 
     let .Some((branch, _)) = fetch_fresh_for_resolution(
-        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, .RebaseOntoRemote,
+        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, .RebaseOntoRemote, false,
     ) else {
         return
     }
@@ -759,7 +811,7 @@ priv fn handle_merge_remote(
     let local_repo = target.local_repo.clone()
 
     let .Some((branch, _)) = fetch_fresh_for_resolution(
-        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, .MergeRemote,
+        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, target, .MergeRemote, false,
     ) else {
         return
     }
