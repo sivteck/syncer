@@ -774,3 +774,90 @@ test "security: SecHost.Live enforces 0700 dir, O_EXCL 0600 secret file, and sec
         assert !(std.sys.Fs.exists(priv_dir)?)
     }
 }
+
+test "verify: reorder_repos preserves strict permutation and relative order" {
+    verify.property(verify.TrialOptions { seed: 404u64, trials: 300u64, name: "reorder_permutation" }, |mut t| {
+        let n = t.uint_span(0u64, 8u64)
+        let repos: Vec<RepoRuntime> = []
+        let orig_ids: Vec<str> = []
+        for i in 0u64..n {
+            let id = "r$i"
+            orig_ids.push(id.clone())
+            repos.push(RepoRuntime {
+                config: RepoConfig {
+                    id: id.clone()
+                    name: id
+                    remote_host: "dev@example.local"
+                    remote_repo: "/home/dev/r$i"
+                    local_repo: "/Users/dev/r$i"
+                }
+            })
+        }
+        let from = t.uint_span(0u64, 10u64)
+        let to = t.uint_span(0u64, 10u64)
+        let moved = reorder_repos(mut repos, from, to)
+
+        if from >= n || to >= n || from == to {
+            if moved { return false }
+            if repos.len() != n { return false }
+            for i in 0u64..n {
+                if repos[i].config.id != orig_ids[i] { return false }
+            }
+            return true
+        }
+
+        if !moved || repos.len() != n { return false }
+        // Moved item must now sit at `to`.
+        if repos[to].config.id != orig_ids[from] { return false }
+
+        // All other items must appear in the exact same relative order.
+        let expected_others: Vec<str> = []
+        for i in 0u64..n {
+            if i != from { expected_others.push(orig_ids[i].clone()) }
+        }
+        let actual_others: Vec<str> = []
+        for i in 0u64..n {
+            if i != to { actual_others.push(repos[i].config.id.clone()) }
+        }
+        expected_others == actual_others
+    })
+}
+
+test "verify: compute_drag_target_index always stays in bounds" {
+    verify.property(verify.TrialOptions { seed: 505u64, trials: 400u64, name: "drag_bounds" }, |mut t| {
+        let len = t.uint_span(0u64, 12u64)
+        let from = t.uint_span(0u64, 15u64)
+        let dy_i = t.int_span(-10000i64, 10000i64)
+        let rh_i = t.int_span(-10i64, 200i64)
+        let res = compute_drag_target_index(from, dy_i.to_f32(), rh_i.to_f32(), 3.0, len)
+        if len == 0u64 {
+            res == 0u64
+        } else {
+            res < len
+        }
+    })
+    // Extreme float edge cases never trap or go out of bounds
+    assert compute_drag_target_index(1u64, 1.0e30, 56.0, 3.0, 4u64) == 3u64
+    assert compute_drag_target_index(1u64, -1.0e30, 56.0, 3.0, 4u64) == 0u64
+    assert compute_drag_target_index(1u64, 0.0 / 0.0, 56.0, 3.0, 4u64) == 1u64
+}
+
+test "headless UI renders active drag drop indicator cleanly" {
+    let cfg = AppConfig {
+        version: 1u64
+        theme: "dark"
+        desktop_notifications: true
+        repos: sample_repos()
+    }
+    let s = AppState.from_config("/Users/dev", move cfg)
+    s.drag_repo_id = "alpha"
+    s.drag_from_ix = 0u64
+    s.drag_target_ix = 1u64
+    s.drag_active = true
+
+    let scene = ui.Scene.new<Msg>(980.0, 660.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let k = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
+    assert !(k is ui.engine.FrameKind.Idle)
+}

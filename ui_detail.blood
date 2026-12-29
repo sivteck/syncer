@@ -597,7 +597,7 @@ priv fn draw_info_tab(mut v: ui.View<Msg>, repo: RepoRuntime, home: str, p: Pale
             draw_kv_row(mut v, "kv_lpath", "Local Path", repo.config.local_repo, p)
             draw_kv_row(mut v, "kv_cfg", "Config File", display_path(config_path(home), home), p)
             draw_hairline(mut v, "info_div", p)
-            draw_kv_row(mut v, "kv_keys", "Shortcuts", "⌘↓ Pull  ·  ⌘↑ Push  ·  ⌘R Refresh  ·  ⇧⌘R Refresh All  ·  ⌘N Add", p)
+            draw_kv_row(mut v, "kv_keys", "Shortcuts", "⌘↓ Pull  ·  ⌘↑ Push  ·  ⌥⌘↑/↓ Reorder  ·  ⌘R Refresh  ·  ⌘N Add", p)
         })
     })
 }

@@ -6,10 +6,13 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     // Window-wide keyboard shortcuts (isolated automatically while modals/drawers are open!)
     let cmd_only = ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }
     let cmd_shift = ui.Mods { cmd: true, shift: true, opt: false, ctrl: false }
+    let cmd_opt = ui.Mods { cmd: true, shift: false, opt: true, ctrl: false }
     v.key(.Char { ch: 'r' }, cmd_only, Msg.RefreshSelected)
     v.key(.Char { ch: 'r' }, cmd_shift, Msg.RefreshAll)
     v.key(.Down, cmd_only, Msg.PullSelected)
     v.key(.Up, cmd_only, Msg.PushSelected)
+    v.key(.Up, cmd_opt, Msg.MoveSelectedUp)
+    v.key(.Down, cmd_opt, Msg.MoveSelectedDown)
     v.key(.Char { ch: 'n' }, cmd_only, Msg.OpenAddRepo)
 
     let root_st = v.style(ui.Style { bg: .Some(p.canvas) })
@@ -122,6 +125,53 @@ pub fn update_app(
         }
         .SelectRepo { id } => {
             s.selected_id = move id
+        }
+        .MoveSelectedUp => {
+            if s.selected_index() is .Some(ix) {
+                if ix > 0u64 && reorder_repos(mut s.repos, ix, ix - 1u64) {
+                    persist_config_quiet(s)
+                }
+            }
+        }
+        .MoveSelectedDown => {
+            if s.selected_index() is .Some(ix) {
+                if ix + 1u64 < s.repos.len() && reorder_repos(mut s.repos, ix, ix + 1u64) {
+                    persist_config_quiet(s)
+                }
+            }
+        }
+        .RepoDragStart { id, ix } => {
+            s.selected_id = id.clone()
+            s.drag_repo_id = move id
+            s.drag_from_ix = ix
+            s.drag_target_ix = ix
+            s.drag_active = false
+        }
+        .RepoDragMove { dy, row_h } => {
+            if s.drag_repo_id.is_empty() { return }
+            if !s.drag_active && std.f32.abs(dy) >= 6.0 {
+                s.drag_active = true
+            }
+            if s.drag_active {
+                s.drag_target_ix = compute_drag_target_index(s.drag_from_ix, dy, row_h, 3.0, s.repos.len())
+            }
+        }
+        .RepoDragEnd => {
+            if s.drag_active && s.drag_from_ix != s.drag_target_ix {
+                if reorder_repos(mut s.repos, s.drag_from_ix, s.drag_target_ix) {
+                    persist_config_quiet(s)
+                }
+            }
+            s.drag_repo_id = ""
+            s.drag_active = false
+            s.drag_from_ix = 0u64
+            s.drag_target_ix = 0u64
+        }
+        .RepoDragCancel => {
+            s.drag_repo_id = ""
+            s.drag_active = false
+            s.drag_from_ix = 0u64
+            s.drag_target_ix = 0u64
         }
         .SelectTab { idx } => {
             s.active_tab = tab_from_index(idx)

@@ -51,13 +51,22 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             })
         }
 
-        // Repositories Header
+        // Repositories Header + Reorder & Add Controls
         v.row("repos_hdr_row", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(4.0, 0.0) }, |mut v| {
             draw_section_label(mut v, "repos_hdr", "REPOSITORIES · ${s.repos.len()}", p)
-            draw_ghost_btn(mut v, "add_repo_btn", "plus", "Add", p, false, Msg.OpenAddRepo)
+            v.row("repos_hdr_btns", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
+                if s.repos.len() > 1u64 {
+                    let sel_ix = s.selected_index() ?? 0u64
+                    let can_up = sel_ix > 0u64
+                    let can_down = sel_ix + 1u64 < s.repos.len()
+                    draw_ghost_btn(mut v, "move_up", "chevron.up", "", p, !can_up, Msg.MoveSelectedUp)
+                    draw_ghost_btn(mut v, "move_down", "chevron.down", "", p, !can_down, Msg.MoveSelectedDown)
+                }
+                draw_ghost_btn(mut v, "add_repo_btn", "plus", "Add", p, false, Msg.OpenAddRepo)
+            })
         })
 
-        // Clean Borderless macOS Sidebar Repo List
+        // Clean Borderless macOS Sidebar Repo List (drag to reorder + FLIP spring animations)
         v.scroll("repos_scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
             v.col("repos_list", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
                 if s.repos.is_empty() {
@@ -71,7 +80,17 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 for i in 0u64..s.repos.len() {
                     let repo = s.repos[i]
                     let is_sel = repo.config.id == s.selected_id
-                    draw_repo_sidebar_row(mut v, i, repo, is_sel, p)
+                    let is_dragged = s.drag_active && repo.config.id == s.drag_repo_id
+                    let drop_above = s.drag_active && s.drag_target_ix == i && s.drag_target_ix < s.drag_from_ix
+                    let drop_below = s.drag_active && s.drag_target_ix == i && s.drag_target_ix > s.drag_from_ix
+
+                    if drop_above {
+                        draw_drop_indicator(mut v, "drop_a_$i", p)
+                    }
+                    draw_repo_sidebar_row(mut v, i, repo, is_sel, is_dragged, p)
+                    if drop_below {
+                        draw_drop_indicator(mut v, "drop_b_$i", p)
+                    }
                 }
             })
         })
@@ -156,14 +175,36 @@ priv fn draw_host_card(mut v: ui.View<Msg>, ix: u64, hs: HostState, p: Palette) 
     })
 }
 
+priv fn draw_drop_indicator(mut v: ui.View<Msg>, key: str, p: Palette) {
+    let line_st = v.style(ui.Style {
+        bg: .Some(p.accent)
+        corners: .Capsule
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 2.5 }, pad: ui.Insets.xy(6.0, 0.0) }, |mut v| {
+        v.rect("bar", ui.Box { style: line_st, w: .Fill, h: .Fill })
+    })
+}
+
 priv fn draw_repo_sidebar_row(
     mut v: ui.View<Msg>,
     ix: u64,
     repo: RepoRuntime,
     selected: bool,
+    dragging: bool,
     p: Palette,
 ) {
-    let row_st = if selected {
+    let row_st = if dragging {
+        v.style(ui.Style {
+            bg: .Some(p.card_elevated)
+            border_w: 1.0
+            border: .Some(p.accent.with_alpha(0.65))
+            corners: .Squircle
+            radius: 9.0
+            pad: ui.Insets { left: 8.0, top: 9.0, right: 10.0, bottom: 9.0, specified: true }
+            opacity: 0.72
+            animate: true
+        })
+    } else if selected {
         v.style(ui.Style {
             bg: .Some(p.selected_bg)
             border_w: 1.0
@@ -171,6 +212,7 @@ priv fn draw_repo_sidebar_row(
             corners: .Squircle
             radius: 9.0
             pad: ui.Insets { left: 8.0, top: 9.0, right: 10.0, bottom: 9.0, specified: true }
+            animate: true
         })
     } else {
         v.style(ui.Style {
@@ -179,11 +221,21 @@ priv fn draw_repo_sidebar_row(
             corners: .Squircle
             radius: 9.0
             pad: ui.Insets { left: 8.0, top: 9.0, right: 10.0, bottom: 9.0, specified: true }
+            animate: true
         })
     }
 
-    v.row_ix(ix, ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }, |mut v| {
-        v.on_click(Msg.SelectRepo { id: repo.config.id.clone() })
+    let repo_id = repo.config.id.clone()
+    v.row("repo_${repo_id}", ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }, |mut v| {
+        v.on_click(Msg.SelectRepo { id: repo_id.clone() })
+        v.on_drag(|ev| -> Option<Msg> {
+            match ev.kind {
+                .Start => .Some(Msg.RepoDragStart { id: repo_id.clone(), ix })
+                .Move => .Some(Msg.RepoDragMove { dy: ev.dy, row_h: ev.rect.h })
+                .End => .Some(Msg.RepoDragEnd)
+                .Cancel => .Some(Msg.RepoDragCancel)
+            }
+        })
 
         // Left selection accent bar (transparent when unselected so text aligns cleanly!)
         let bar_color = if selected { p.accent } else { ui.Color.clear() }

@@ -20,6 +20,7 @@ A native macOS app built in [Blood](https://github.com/anomalyco/blood) for manu
 | `⌘R` | Refresh selected repository status |
 | `⇧⌘R` | Refresh all repositories |
 | `⌘N` | Add repository |
+| `⌥⌘↑` / `⌥⌘↓` | Move selected repository up / down (or drag rows in the sidebar) |
 
 ## Requirements
 

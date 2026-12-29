@@ -49,6 +49,10 @@ pub struct AppState {
     auth_dialog: AuthDialog = AuthDialog {}
     confirm_delete: bool = false
     toasts: ui.kit.ToastQueue = ui.kit.ToastQueue.new()
+    drag_repo_id: str = ""
+    drag_from_ix: u64 = 0u64
+    drag_target_ix: u64 = 0u64
+    drag_active: bool = false
     active_jobs: u64 = 0u64
     tray_fd: i32 = -1i32
     started: bool = false
@@ -61,6 +65,12 @@ pub enum Msg {
     PollTray
     TickToasts
     SelectRepo { id: str }
+    MoveSelectedUp
+    MoveSelectedDown
+    RepoDragStart { id: str, ix: u64 }
+    RepoDragMove { dy: f32, row_h: f32 }
+    RepoDragEnd
+    RepoDragCancel
     SelectTab { idx: u64 }
     RefreshSelected
     RefreshAll
@@ -225,6 +235,68 @@ pub fn AppState.all_repo_configs(s: AppState) -> Vec<RepoConfig> {
         out.push(r.config.clone())
     }
     out
+}
+
+pub fn reorder_repos(mut repos: Vec<RepoRuntime>, from: u64, to: u64) -> bool {
+    let n = repos.len()
+    if from >= n || to >= n || from == to {
+        return false
+    }
+    let old = std.mem.replace(mut repos, [])
+    let moved: Option<RepoRuntime> = .None
+    let rest: Vec<RepoRuntime> = []
+    let idx: u64 = 0u64
+    for item in move old {
+        if idx == from {
+            moved = .Some(move item)
+        } else {
+            rest.push(move item)
+        }
+        idx += 1u64
+    }
+    if moved.is_none() {
+        repos = move rest
+        return false
+    }
+    let out: Vec<RepoRuntime> = []
+    let r_idx: u64 = 0u64
+    for item in move rest {
+        if r_idx == to {
+            if std.mem.replace(mut moved, .None) is .Some(t) {
+                out.push(move t)
+            }
+        }
+        out.push(move item)
+        r_idx += 1u64
+    }
+    if move moved is .Some(t) {
+        out.push(move t)
+    }
+    repos = move out
+    true
+}
+
+pub fn compute_drag_target_index(from_ix: u64, dy: f32, row_h: f32, gap: f32, len: u64) -> u64 {
+    if len == 0u64 {
+        return 0u64
+    }
+    let clamped_from = if from_ix >= len { len - 1u64 } else { from_ix }
+    if !std.f32.is_finite(dy) || !std.f32.is_finite(row_h) || row_h <= 1.0 {
+        return clamped_from
+    }
+    let step = row_h + (if std.f32.is_finite(gap) && gap > 0.0 { gap } else { 0.0 })
+    if step <= 1.0 {
+        return clamped_from
+    }
+    let max_i64 = (len - 1u64).to_i64()
+    let ratio = dy / step
+    if !std.f32.is_finite(ratio) {
+        return clamped_from
+    }
+    let shifted_f = std.num.clamp<f32>(std.f32.round(ratio), -1000000.0, 1000000.0)
+    let raw_i64 = clamped_from.to_i64() + shifted_f.to_i64()
+    let bounded = std.num.clamp<i64>(raw_i64, 0i64, max_i64)
+    bounded.to_u64()
 }
 
 pub fn tab_index(tab: DetailTab) -> u64 {
