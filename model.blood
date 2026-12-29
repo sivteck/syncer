@@ -13,6 +13,7 @@ pub struct RepoConfig {
     remote_host: str
     remote_repo: str
     local_repo: str
+    remote_name: str = ""
     kind: str = "git"
     excludes: Vec<str> = []
     delete_extra: bool = false
@@ -32,8 +33,31 @@ pub struct AppConfig {
     theme: str = "dark"
     desktop_notifications: bool = true
     run_in_background: bool = true
+    local_name: str = "Local"
+    remote_name: str = "Remote"
     tray_unchecked_ids: Vec<str> = []
     repos: Vec<RepoConfig> = []
+}
+
+@derive(Eq)
+pub struct MachineLabels {
+    local: str = "Local"
+    remote: str = "Remote"
+}
+
+pub fn resolve_machine_labels(cfg: AppConfig, rc: RepoConfig) -> MachineLabels {
+    let l = cfg.local_name.trim()
+    let local = if l.is_empty() { "Local" } else { l }
+    let r_ov = rc.remote_name.trim()
+    let r_def = cfg.remote_name.trim()
+    let remote = if !r_ov.is_empty() {
+        r_ov
+    } else if !r_def.is_empty() {
+        r_def
+    } else {
+        "Remote"
+    }
+    MachineLabels { local, remote }
 }
 
 @derive(Copy, Eq, Show)
@@ -138,13 +162,13 @@ pub struct PendingJob {
 
 pub enum WorkerReq {
     RefreshRepo { repo_id: str, local_repo: str, kind: EntryKind }
-    PullRepo { target: RepoConfig }
-    PushRepo { target: RepoConfig }
-    PreviewRsync { target: RepoConfig, pull: bool }
-    ResetToRemoteWithBackup { target: RepoConfig }
-    DiscardAndUseRemote { target: RepoConfig }
-    RebaseOntoRemote { target: RepoConfig }
-    MergeRemote { target: RepoConfig }
+    PullRepo { target: RepoConfig, labels: MachineLabels }
+    PushRepo { target: RepoConfig, labels: MachineLabels }
+    PreviewRsync { target: RepoConfig, pull: bool, labels: MachineLabels }
+    ResetToRemoteWithBackup { target: RepoConfig, labels: MachineLabels }
+    DiscardAndUseRemote { target: RepoConfig, labels: MachineLabels }
+    RebaseOntoRemote { target: RepoConfig, labels: MachineLabels }
+    MergeRemote { target: RepoConfig, labels: MachineLabels }
     ConnectHost { host: str, password: Option<str>, retry_repo_id: str, retry_action: PendingAction }
     DisconnectHost { host: str }
     CheckHost { host: str }

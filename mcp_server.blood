@@ -162,7 +162,7 @@ pub fn build_mcp_catalog(opts: McpServerOpts) -> mcp.Catalog fails { mcp.Error }
         r#"{"type":"object","properties":{"id":{"type":"string","description":"Configured entry ID from Syncer (use list_entries to discover IDs)."}},"required":["id"],"additionalProperties":false}"#,
     )?
     let preview_schema = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"id":{"type":"string","description":"Configured entry ID from Syncer."},"direction":{"type":"string","enum":["pull","push"],"description":"Direction to preview: 'pull' (Linux -> Mac) or 'push' (Mac -> Linux)."}},"required":["id","direction"],"additionalProperties":false}"#,
+        r#"{"type":"object","properties":{"id":{"type":"string","description":"Configured entry ID from Syncer."},"direction":{"type":"string","enum":["pull","push"],"description":"Direction to preview: 'pull' (Remote -> Local) or 'push' (Local -> Remote)."}},"required":["id","direction"],"additionalProperties":false}"#,
     )?
     let check_ssh_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"host":{"type":"string","description":"Optional configured SSH host (user@hostname) from Syncer. Omit to check all configured hosts."}},"additionalProperties":false}"#,
@@ -218,16 +218,16 @@ pub fn build_mcp_catalog(opts: McpServerOpts) -> mcp.Catalog fails { mcp.Error }
         tools.push(
             mcp.Tool.new(
                 "pull",
-                "Pull one or more configured entries from Linux to Mac using Syncer's safe --ff-only Git pull (refusing dirty trees) or rsync.",
+                "Pull one or more configured entries from remote to local using Syncer's safe --ff-only Git pull (refusing dirty trees) or rsync.",
                 move pull_schema,
-            ).with_title("Pull Entries (Linux -> Mac)").with_annotations(mut_sync.clone()),
+            ).with_title("Pull Entries (Remote -> Local)").with_annotations(mut_sync.clone()),
         )
         tools.push(
             mcp.Tool.new(
                 "push",
-                "Push one or more configured entries from Mac to Linux (auto-initializing remote Git repos with receive.denyCurrentBranch=updateInstead, or running rsync).",
+                "Push one or more configured entries from local to remote (auto-initializing remote Git repos with receive.denyCurrentBranch=updateInstead, or running rsync).",
                 move sync_schema,
-            ).with_title("Push Entries (Mac -> Linux)").with_annotations(move mut_sync),
+            ).with_title("Push Entries (Local -> Remote)").with_annotations(move mut_sync),
         )
     }
 
@@ -258,7 +258,7 @@ pub fn build_mcp_session(opts: McpServerOpts) -> mcp.Session fails { mcp.Error }
     let catalog = build_mcp_catalog(opts)?
     let cfg = mcp.Session.Config.new("syncer", SYNCER_VERSION.clone())
     cfg.instructions = .Some(
-        "Syncer manages pre-configured Git repositories and rsync folders over SSH between Linux and Mac. Use list_entries first to discover configured entry IDs, preview_sync to inspect changes safely before syncing, and pull/push to transfer changes. Configuration cannot be edited via MCP.",
+        "Syncer manages pre-configured Git repositories and rsync folders over SSH between remote and local machines. Use list_entries first to discover configured entry IDs, preview_sync to inspect changes safely before syncing, and pull/push to transfer changes. Configuration cannot be edited via MCP.",
     )
     mcp.Session.new(move cfg, move catalog)?
 }
@@ -401,6 +401,7 @@ priv fn handle_sync_batch(
     let all_ok = true
     for rc in targets {
         // Mirror-delete guard: require explicit confirm_delete: true before running rsync --delete.
+        let labels = resolve_machine_labels(cfg, rc)
         if rc.is_rsync() && rc.delete_extra && !args.confirm_delete {
             let act = if pull { PendingAction.PreviewPull } else { PendingAction.PreviewPush }
             let rep = mcp_exec_sync(
@@ -410,6 +411,7 @@ priv fn handle_sync_batch(
                 st.base_env.view_of(),
                 mut st.askpass_seq,
                 rc,
+                labels,
                 act,
             )
             all_ok = false
@@ -440,6 +442,7 @@ priv fn handle_sync_batch(
             st.base_env.view_of(),
             mut st.askpass_seq,
             rc,
+            labels,
             act,
         )
         if !rep.ok { all_ok = false }
@@ -508,6 +511,7 @@ priv fn handle_tool_call(
             return mcp.Tool.Result.error("Unknown Syncer entry ID '${args.id}'. Call list_entries to see configured IDs.")
         }
         let act = if pull { PendingAction.PreviewPull } else { PendingAction.PreviewPush }
+        let labels = resolve_machine_labels(cfg, rc)
         let rep = mcp_exec_sync(
             mut st.active_hosts,
             st.pid,
@@ -515,6 +519,7 @@ priv fn handle_tool_call(
             st.base_env.view_of(),
             mut st.askpass_seq,
             rc,
+            labels,
             act,
         )
         let res = McpSyncItemResult {

@@ -33,11 +33,18 @@ pub struct RepoForm {
     kind: EntryKind = .Git
     name_field: ui.TextField = ui.TextField {}
     host_field: ui.TextField = ui.TextField {}
+    remote_name_field: ui.TextField = ui.TextField {}
     remote_field: ui.TextField = ui.TextField {}
     local_field: ui.TextField = ui.TextField {}
     excludes_field: ui.TextField = ui.TextField {}
     delete_extra: bool = false
     error: str = ""
+}
+
+pub struct MachineNamesDialog {
+    open: bool = false
+    local_field: ui.TextField = ui.TextField {}
+    remote_field: ui.TextField = ui.TextField {}
 }
 
 pub struct AuthDialog {
@@ -58,6 +65,8 @@ pub struct AppState {
     theme: ui.tokens.Theme = .Dark
     desktop_notifications: bool = true
     run_in_background: bool = true
+    local_name: str = "Local"
+    remote_name: str = "Remote"
     main_window_visible: bool = true
     tray_panel_open: bool = false
     tray_anchor: Option<ui.app.Point> = .None
@@ -67,6 +76,7 @@ pub struct AppState {
     selected_id: str = ""
     active_tab: DetailTab = .Activity
     repo_form: RepoForm = RepoForm {}
+    machine_names_dialog: MachineNamesDialog = MachineNamesDialog {}
     auth_dialog: AuthDialog = AuthDialog {}
     confirm_delete: bool = false
     confirm_reset_repo_id: str = ""
@@ -135,6 +145,7 @@ pub enum Msg {
     CloseRepoForm
     FormNameChange { change: ui.FieldChange }
     FormHostChange { change: ui.FieldChange }
+    FormRemoteNameChange { change: ui.FieldChange }
     FormRemoteChange { change: ui.FieldChange }
     FormLocalChange { change: ui.FieldChange }
     FormKindSelect { kind: EntryKind }
@@ -142,6 +153,11 @@ pub enum Msg {
     FormToggleDeleteExtra
     PickLocalFolder
     SaveRepoForm
+    OpenMachineNames
+    CloseMachineNames
+    MachineLocalChange { change: ui.FieldChange }
+    MachineRemoteChange { change: ui.FieldChange }
+    SaveMachineNames
     RequestDeleteRepo
     CancelDeleteRepo
     ConfirmDeleteRepo
@@ -170,15 +186,41 @@ pub fn AppState.from_config(home: str, move cfg: AppConfig) -> AppState {
     for h in unique_hosts(repos.view_of()) {
         hosts.push(HostState { host: h.clone(), conn: .Disconnected, detail: "Not connected" })
     }
+    let l_name = cfg.local_name.trim()
+    let r_name = cfg.remote_name.trim()
     AppState {
         home: home.clone()
         theme
         desktop_notifications: cfg.desktop_notifications
         run_in_background: cfg.run_in_background
+        local_name: if l_name.is_empty() { "Local" } else { l_name }
+        remote_name: if r_name.is_empty() { "Remote" } else { r_name }
         tray_checked_ids
         repos
         hosts
         selected_id
+    }
+}
+
+pub fn AppState.local_label(s: AppState) -> str {
+    let t = s.local_name.trim()
+    if t.is_empty() { "Local" } else { t }
+}
+
+pub fn AppState.default_remote_label(s: AppState) -> str {
+    let t = s.remote_name.trim()
+    if t.is_empty() { "Remote" } else { t }
+}
+
+pub fn AppState.remote_label_for(s: AppState, rc: RepoConfig) -> str {
+    let ov = rc.remote_name.trim()
+    if !ov.is_empty() { ov } else { s.default_remote_label() }
+}
+
+pub fn AppState.labels_for(s: AppState, rc: RepoConfig) -> MachineLabels {
+    MachineLabels {
+        local: s.local_label()
+        remote: s.remote_label_for(rc)
     }
 }
 
@@ -196,6 +238,8 @@ pub fn AppState.to_config(s: AppState) -> AppConfig {
         theme: if s.theme is .Light { "light" } else { "dark" }
         desktop_notifications: s.desktop_notifications
         run_in_background: s.run_in_background
+        local_name: s.local_label()
+        remote_name: s.default_remote_label()
         tray_unchecked_ids
         repos
     }

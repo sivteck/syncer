@@ -6,6 +6,8 @@ priv fn make_demo_state() -> syncer.AppState {
         theme: "dark"
         desktop_notifications: true
         run_in_background: true
+        local_name: "Mac"
+        remote_name: "Linux"
         repos: [
             syncer.RepoConfig {
                 id: "api-server"

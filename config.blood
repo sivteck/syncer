@@ -134,6 +134,7 @@ pub fn load_config(home: str) -> AppConfig needs { std.sys.Fs } {
                         remote_host: r.remote_host.trim()
                         remote_repo: r.remote_repo.trim()
                         local_repo: expand_home(r.local_repo, home)
+                        remote_name: r.remote_name.trim()
                         kind: if r.kind.is_empty() { "git" } else { r.kind.trim() }
                         excludes: r.excludes
                         delete_extra: r.delete_extra
@@ -142,11 +143,15 @@ pub fn load_config(home: str) -> AppConfig needs { std.sys.Fs } {
                         valid_repos.push(move fixed_r)
                     }
                 }
+                let l_name = cfg.local_name.trim()
+                let r_name = cfg.remote_name.trim()
                 return AppConfig {
                     version: cfg.version
                     theme: cfg.theme
                     desktop_notifications: cfg.desktop_notifications
                     run_in_background: cfg.run_in_background
+                    local_name: if l_name.is_empty() { "Local" } else { l_name }
+                    remote_name: if r_name.is_empty() { "Remote" } else { r_name }
                     tray_unchecked_ids: cfg.tray_unchecked_ids
                     repos: valid_repos
                 }
@@ -159,6 +164,8 @@ pub fn load_config(home: str) -> AppConfig needs { std.sys.Fs } {
         theme: "dark"
         desktop_notifications: true
         run_in_background: true
+        local_name: "Local"
+        remote_name: "Remote"
         tray_unchecked_ids: []
         repos: []
     }

@@ -604,7 +604,7 @@ pub fn pick_unique_backup_branch(local_repo: str, branch: str) -> str needs { st
     if safe_b.is_empty() { safe_b = "main" }
     let short_res = run_cmd("git", ["-C", local_repo.clone(), "rev-parse", "--short", "HEAD"], "", 10u64, .None)
     let sha = short_res.stdout.trim()
-    let base = if sha.is_empty() { "backup-mac-$safe_b" } else { "backup-mac-$safe_b-$sha" }
+    let base = if sha.is_empty() { "backup-local-$safe_b" } else { "backup-local-$safe_b-$sha" }
 
     let exists = run_cmd("git", ["-C", local_repo.clone(), "show-ref", "--verify", "--quiet", "refs/heads/$base"], "", 10u64, .None).ok
     if !exists {

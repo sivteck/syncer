@@ -48,11 +48,24 @@ pub fn draw_overlays(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 font: ui.Font.sized(13.0, ui.FACE_REGULAR)
                 color: .Some(p.text_secondary)
             })
-            v.text("del_msg", "This removes the repository from Syncer's list only. Your local and Linux files will not be deleted.", msg_st)
+            v.text("del_msg", "This removes the entry from Syncer's list only. Your local and remote files will not be deleted.", msg_st)
             v.row("del_actions", ui.Box { h: .Hug, gap: 8.0, justify: .End }, |mut v| {
                 draw_toolbar_btn(mut v, "del_cancel", "", "Cancel", p, false, Msg.CancelDeleteRepo)
                 draw_solid_btn(mut v, "del_confirm", "Remove", p.danger_top, p.danger_bot, p, false, Msg.ConfirmDeleteRepo)
             })
+        },
+    )
+
+    // 4. Machine Names Settings Dialog
+    ui.kit.dialog(
+        mut v,
+        "machine_names_dialog",
+        s.machine_names_dialog.open,
+        "Machine Names",
+        s.theme,
+        Msg.CloseMachineNames,
+        |mut v| {
+            draw_machine_names_dialog_body(mut v, s, p)
         },
     )
 
@@ -77,8 +90,10 @@ priv fn draw_repo_form_body(mut v: ui.View<Msg>, s: AppState, p: Palette) {
     })
 
     let is_rsync = s.repo_form.kind is .Rsync
-    let remote_lbl = if is_rsync { "Remote Folder Path (Linux)" } else { "Remote Repo Path (Linux)" }
-    let local_lbl = if is_rsync { "Local Folder Path (Mac)" } else { "Local Repo Path (Mac)" }
+    let remote_name_lbl = s.default_remote_label()
+    let local_name_lbl = s.local_label()
+    let remote_lbl = if is_rsync { "Remote Folder Path ($remote_name_lbl)" } else { "Remote Repo Path ($remote_name_lbl)" }
+    let local_lbl = if is_rsync { "Local Folder Path ($local_name_lbl)" } else { "Local Repo Path ($local_name_lbl)" }
     let name_ph = if is_rsync { "e.g. datasets" } else { "e.g. my-app" }
     let remote_ph = if is_rsync { "/home/user/datasets" } else { "/home/user/my-app" }
     let local_ph = if is_rsync { "~/datasets" } else { "~/my-app" }
@@ -116,6 +131,13 @@ priv fn draw_repo_form_body(mut v: ui.View<Msg>, s: AppState, p: Palette) {
             v.text("lbl_host", "Remote SSH Host", lbl_st)
             ui.kit.field(mut v, "f_host", "user@host or user@192.168.1.10", s.repo_form.host_field, s.theme, |move change| {
                 Msg.FormHostChange { change }
+            })
+        })
+
+        v.col("f_rname_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+            v.text("lbl_rname", "Remote Machine Name (optional)", lbl_st)
+            ui.kit.field(mut v, "f_rname", "Default: $remote_name_lbl (e.g. Linux, Workstation)", s.repo_form.remote_name_field, s.theme, |move change| {
+                Msg.FormRemoteNameChange { change }
             })
         })
 
@@ -272,5 +294,38 @@ priv fn draw_auth_dialog_body(mut v: ui.View<Msg>, s: AppState, p: Palette) {
         draw_toolbar_btn(mut v, "auth_cancel", "", "Cancel", p, s.auth_dialog.submitting, Msg.AuthCancel)
         let sub_lbl = if s.auth_dialog.submitting { "Connecting..." } else { "Connect & Continue" }
         draw_solid_btn(mut v, "auth_submit", sub_lbl, p.push_top, p.push_bot, p, s.auth_dialog.submitting, Msg.AuthSubmit)
+    })
+}
+
+priv fn draw_machine_names_dialog_body(mut v: ui.View<Msg>, s: AppState, p: Palette) {
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(p.text_secondary)
+    })
+    let lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+        color: .Some(p.text_secondary)
+        text_trim: .Cap
+    })
+
+    v.text("mn_hint", "Customize how this machine and your remote machines are labeled across buttons, banners, and logs. Individual entries can also override the remote name in Edit.", hint_st)
+
+    v.col("mn_local_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+        v.text("mn_l_lbl", "This Machine (Local)", lbl_st)
+        ui.kit.field(mut v, "mn_local", "e.g. Local, Mac, MacBook", s.machine_names_dialog.local_field, s.theme, |move change| {
+            Msg.MachineLocalChange { change }
+        })
+    })
+
+    v.col("mn_remote_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+        v.text("mn_r_lbl", "Default Remote Machine", lbl_st)
+        ui.kit.field(mut v, "mn_remote", "e.g. Remote, Linux, Dev Box", s.machine_names_dialog.remote_field, s.theme, |move change| {
+            Msg.MachineRemoteChange { change }
+        })
+    })
+
+    v.row("mn_btns", ui.Box { h: .Hug, gap: 8.0, justify: .End, align: .Center }, |mut v| {
+        draw_toolbar_btn(mut v, "mn_cancel", "", "Cancel", p, false, Msg.CloseMachineNames)
+        draw_solid_btn(mut v, "mn_save", "Save Names", p.push_top, p.push_bot, p, false, Msg.SaveMachineNames)
     })
 }

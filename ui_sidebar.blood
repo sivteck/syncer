@@ -35,7 +35,10 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     v.text("app_sub", "SSH Git Sync", sub_st)
                 })
             })
-            draw_ghost_btn(mut v, "refresh_all", "arrow.clockwise", "", p, s.any_busy(), Msg.RefreshAll)
+            v.row("brand_acts", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
+                draw_ghost_btn(mut v, "machine_names", "slider.horizontal.3", "", p, false, Msg.OpenMachineNames)
+                draw_ghost_btn(mut v, "refresh_all", "arrow.clockwise", "", p, s.any_busy(), Msg.RefreshAll)
+            })
         })
 
         // SSH Host Sessions

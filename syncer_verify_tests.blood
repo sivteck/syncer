@@ -1536,11 +1536,11 @@ test "integration: inspect_divergence and backup_and_reset_to_fetch_head preserv
         assert err_dirty.contains("uncommitted")
         std.sys.Fs.remove("$mac_repo/uncommitted.txt")?
 
-        // 6. Clean tree creates backup-mac-* branch at old Mac HEAD and resets HEAD to Linux HEAD!
+        // 6. Clean tree creates backup-local-* branch at old local HEAD and resets HEAD to remote HEAD!
         let (ok_rst, bk_branch, err_rst) = backup_and_reset_to_fetch_head(mac_repo, "main")
         assert ok_rst
         assert err_rst.is_empty()
-        assert bk_branch.starts_with("backup-mac-main-")
+        assert bk_branch.starts_with("backup-local-main-")
 
         let new_head = run_cmd("git", ["-C", mac_repo.clone(), "rev-parse", "HEAD"], "", 10u64, .None).stdout.trim()
         let bk_sha = run_cmd("git", ["-C", mac_repo.clone(), "rev-parse", bk_branch], "", 10u64, .None).stdout.trim()
@@ -1643,8 +1643,69 @@ test "integration: discard_and_reset_to_fetch_head discards commits and edits wi
         assert !std.sys.Fs.exists("$mac_repo/mac_only.txt")?
         assert !std.sys.Fs.exists("$mac_repo/untracked.txt")?
         assert std.sys.Fs.exists("$mac_repo/keep.ignored")?
-        // Must NOT create any backup-mac-* branch
-        let branches = run_cmd("git", ["-C", mac_repo.clone(), "branch", "--list", "backup-mac-*"], "", 10u64, .None).stdout.trim()
+        // Must NOT create any backup-local-* branch
+        let branches = run_cmd("git", ["-C", mac_repo.clone(), "branch", "--list", "backup-local-*"], "", 10u64, .None).stdout.trim()
         assert branches.is_empty()
+    }
+}
+
+test "verify: customizable global and per-entry machine names persist cleanly" {
+    provide {
+        std.sys.MemFs
+        ui.desktop.Host.Memory
+        ui.desktop.CredentialHost.Memory
+        TrayHost.Noop
+        SecHost.Noop
+    } {
+        let cfg = AppConfig {
+            version: 1u64
+            theme: "dark"
+            desktop_notifications: false
+            run_in_background: true
+            local_name: "MacBook"
+            remote_name: "Workstation"
+            repos: [
+                RepoConfig { id: "r1", name: "r1", remote_host: "dev@box.lan", remote_repo: "/home/dev/r1", local_repo: "/Users/dev/r1" }
+                RepoConfig { id: "r2", name: "r2", remote_host: "dev@gpu.lan", remote_repo: "/home/dev/r2", local_repo: "/Users/dev/r2", remote_name: "GPU Box" }
+            ]
+        }
+        let s = AppState.from_config("/Users/dev", move cfg)
+        assert s.local_label() == "MacBook"
+        assert s.default_remote_label() == "Workstation"
+        assert s.remote_label_for(s.repos[0u64].config) == "Workstation"
+        assert s.remote_label_for(s.repos[1u64].config) == "GPU Box"
+
+        let req_ch = std.sync.Channel.new<WorkerReq>(0u64)
+        let res_ch = std.sync.Channel.new<WorkerEvent>(0u64)
+        let req_sink = req_ch.sink()
+        let tried_kc: Vec<str> = []
+        let cmds = ui.Cmds.new<Msg>()
+
+        // Open dialog, update names, save -> persists to MemFs config
+        update_app(mut s, .OpenMachineNames, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert s.machine_names_dialog.open
+        s.machine_names_dialog.local_field.set("Laptop")
+        s.machine_names_dialog.remote_field.set("Dev Server")
+        update_app(mut s, .SaveMachineNames, mut cmds, req_sink, res_ch, mut tried_kc)
+        assert !s.machine_names_dialog.open
+        assert s.local_label() == "Laptop"
+        assert s.default_remote_label() == "Dev Server"
+
+        let reloaded = load_config("/Users/dev")
+        assert reloaded.local_name == "Laptop"
+        assert reloaded.remote_name == "Dev Server"
+        assert reloaded.repos[1u64].remote_name == "GPU Box"
+
+        // Smoke render Machine Names dialog
+        s.machine_names_dialog.open = true
+        let scene = ui.Scene.new<Msg>(980.0, 660.0)
+        let shell = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let k = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
+        assert !(k is ui.engine.FrameKind.Idle)
+
+        std.sync.Sink.release(move req_sink)
+        std.sync.Channel.release(move req_ch)
+        std.sync.Channel.release(move res_ch)
     }
 }
