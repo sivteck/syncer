@@ -42,7 +42,7 @@ pub fn draw_detail_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 p.danger_ink,
                 p,
             )
-        } else if repo.status.cloned && repo.status.dirty_count > 0u64 {
+        } else if !repo.config.is_rsync() && repo.status.cloned && repo.status.dirty_count > 0u64 {
             draw_banner(
                 mut v,
                 "dirty_banner",
@@ -57,7 +57,8 @@ pub fn draw_detail_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
 
         // 4. Unified Segmented Tab Bar
         v.row("tabs_row", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }, |mut v| {
-            draw_segmented_tabs(mut v, "detail_tabs", s.active_tab, repo.status.dirty_count, p)
+            let mid_count = if repo.config.is_rsync() { repo.status.preview_items.len() } else { repo.status.dirty_count }
+            draw_segmented_tabs(mut v, "detail_tabs", s.active_tab, repo.config.is_rsync(), mid_count, p)
         })
 
         // 5. Active Tab Content
@@ -121,7 +122,9 @@ priv fn draw_repo_header(
                 })
                 v.text("repo_title", repo.config.name, title_st)
 
-                if repo.status.cloned {
+                if repo.config.is_rsync() {
+                    draw_rsync_chip(mut v, "hero_rsync", p, false)
+                } else if repo.status.cloned {
                     let br = if repo.status.branch.is_empty() { "detached" } else { repo.status.branch.clone() }
                     draw_branch_chip(mut v, "hero_branch", br, p, false)
                 }
@@ -143,6 +146,15 @@ priv fn draw_repo_header(
                     })
                 } else if !repo.status.checked {
                     draw_status_badge(mut v, "hdr_chk", "Checking...", p.card_elevated, p.text_muted, false)
+                } else if repo.config.is_rsync() {
+                    if !repo.status.cloned {
+                        draw_status_badge(mut v, "hdr_nc", "Not created", p.card_elevated, p.text_muted, false)
+                    } else {
+                        draw_status_badge(mut v, "hdr_fld", "Ready", p.pull_soft, p.pull_ink, true)
+                    }
+                    if repo.config.delete_extra {
+                        draw_status_badge(mut v, "hdr_mir", "Mirror (--delete)", p.warn_soft, p.warn_ink, false)
+                    }
                 } else if !repo.status.cloned {
                     draw_status_badge(mut v, "hdr_nc", "Not cloned", p.card_elevated, p.text_muted, false)
                 } else if repo.status.dirty_count > 0u64 {
@@ -151,14 +163,26 @@ priv fn draw_repo_header(
                     draw_status_badge(mut v, "hdr_clean", "Clean", p.pull_soft, p.pull_ink, true)
                 }
 
-                if repo.status.is_shallow {
+                if !repo.config.is_rsync() && repo.status.is_shallow {
                     draw_status_badge(mut v, "hdr_shallow", "Shallow", p.accent_soft, p.accent, false)
                 }
             })
 
-            // Row 2: Crisp single-line HEAD commit chip + message
+            // Row 2: Crisp single-line HEAD commit chip (Git) or folder info (rsync)
             v.row("head_row", ui.Box { h: .Hug, align: .Center, gap: 7.0 }, |mut v| {
-                if repo.status.cloned {
+                if repo.config.is_rsync() {
+                    let info_line = if repo.status.cloned {
+                        repo.status.head_short.clone()
+                    } else {
+                        "Will create local folder on first pull from ${repo.config.remote_host}"
+                    }
+                    let st = v.style(ui.Style {
+                        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                        color: .Some(p.text_muted)
+                        text_trim: .Cap
+                    })
+                    v.text("rs_sub", info_line, st)
+                } else if repo.status.cloned {
                     let (sha, msg) = split_head_commit(repo.status.head_short)
                     if !sha.is_empty() {
                         let sha_st = v.style(ui.Style {
@@ -307,7 +331,9 @@ priv fn draw_sync_flow_card(
                         draw_symbol(mut v, "ico", "laptopcomputer", 14.0, 12.0, 1u8, p.text_muted)
                         draw_section_label(mut v, "m_tag", "LOCAL MAC", p)
                     })
-                    let m_lbl = if !repo.status.cloned {
+                    let m_lbl = if repo.config.is_rsync() {
+                        if !repo.status.cloned { "Not created" } else { repo.status.head_short.clone() }
+                    } else if !repo.status.cloned {
                         "Not cloned"
                     } else if repo.status.dirty_count > 0u64 {
                         "${repo.status.dirty_count} modified"
@@ -316,7 +342,7 @@ priv fn draw_sync_flow_card(
                     }
                     let m_color = if !repo.status.cloned {
                         p.text_muted
-                    } else if repo.status.dirty_count > 0u64 {
+                    } else if !repo.config.is_rsync() && repo.status.dirty_count > 0u64 {
                         p.warn_ink
                     } else {
                         p.pull_ink
@@ -335,7 +361,9 @@ priv fn draw_sync_flow_card(
                         text_trim: .Cap
                     })
                     v.text("m_name", display_path(repo.config.local_repo, home), mac_title_st)
-                    let br_info = if repo.status.cloned {
+                    let br_info = if repo.config.is_rsync() {
+                        if repo.config.delete_extra { "rsync · mirror (--delete)" } else { "rsync · additive" }
+                    } else if repo.status.cloned {
                         "branch: ${repo.status.branch}"
                     } else {
                         "will clone on first pull"
@@ -354,7 +382,7 @@ priv fn draw_sync_flow_card(
         v.row("sync_buttons", ui.Box { h: .Hug, gap: 12.0, align: .Center }, |mut v| {
             let pull_label = if repo.op is .Pulling {
                 "Pulling from Linux..."
-            } else if !repo.status.cloned {
+            } else if !repo.config.is_rsync() && !repo.status.cloned {
                 "Clone from Linux"
             } else {
                 "Pull from Linux"
@@ -397,20 +425,41 @@ priv fn draw_sync_flow_card(
             )
         })
 
-        // Quiet single-line safety spec
-        let hint_txt = if !repo.status.cloned {
-            "Clone fetches full history via SSH ControlMaster · Push requires a branch with commits"
-        } else if !repo.can_push() && !repo.is_busy() {
-            "Push requires a checked-out branch with at least one commit"
+        // Dry-Run Preview Controls (Folder Sync / rsync entries)
+        if repo.config.is_rsync() {
+            v.row("rsync_preview_row", ui.Box { h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }, |mut v| {
+                v.row("prev_btns", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    draw_toolbar_btn(mut v, "prev_pull", "eye", "Preview Pull", p, repo.is_busy(), Msg.PreviewPullSelected)
+                    draw_toolbar_btn(mut v, "prev_push", "eye", "Preview Push", p, repo.is_busy() || !repo.status.cloned, Msg.PreviewPushSelected)
+                })
+                let ex_summary = if repo.config.excludes.is_empty() {
+                    "No excludes"
+                } else {
+                    "Excludes: ${ui.tokens.fit(format_excludes_csv(repo.config.excludes.view_of()), 34u64, .Right)}"
+                }
+                let ex_st = v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_MONO)
+                    color: .Some(p.text_muted)
+                    text_trim: .Cap
+                })
+                v.text("ex_lbl", ex_summary, ex_st)
+            })
         } else {
-            "Fast-forward pull (--ff-only) · Auto-unshallow · Safe remote update (updateInstead)"
+            // Quiet single-line safety spec for Git repos
+            let hint_txt = if !repo.status.cloned {
+                "Clone fetches full history via SSH ControlMaster · Push requires a branch with commits"
+            } else if !repo.can_push() && !repo.is_busy() {
+                "Push requires a checked-out branch with at least one commit"
+            } else {
+                "Fast-forward pull (--ff-only) · Auto-unshallow · Safe remote update (updateInstead)"
+            }
+            let hint_st = v.style(ui.Style {
+                font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                color: .Some(p.text_muted)
+                text_trim: .Cap
+            })
+            v.text("sync_hint", hint_txt, hint_st)
         }
-        let hint_st = v.style(ui.Style {
-            font: ui.Font.sized(11.0, ui.FACE_REGULAR)
-            color: .Some(p.text_muted)
-            text_trim: .Cap
-        })
-        v.text("sync_hint", hint_txt, hint_st)
     })
 }
 
@@ -519,6 +568,52 @@ priv fn draw_changes_tab(mut v: ui.View<Msg>, repo: RepoRuntime, p: Palette) {
         pad: ui.Insets.all(16.0)
     })
 
+    if repo.config.is_rsync() {
+        v.scroll("preview_scroll", ui.Box { style: panel_st, w: .Fill, h: .Fill }, |mut v| {
+            v.col("preview_col", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+                let hdr = if repo.status.preview_label.is_empty() {
+                    "DRY-RUN PREVIEW"
+                } else {
+                    "${repo.status.preview_label} · ${repo.status.preview_items.len()} change(s)"
+                }
+                draw_section_label(mut v, "pr_hdr", hdr, p)
+                if repo.status.preview_label.is_empty() {
+                    let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p.text_muted) })
+                    v.text("pr_empty", "Click Preview Pull or Preview Push above to run rsync --dry-run and inspect exact file changes safely.", st)
+                } else if repo.status.preview_items.is_empty() {
+                    v.row("pr_ok", ui.Box { h: .Hug, gap: 7.0, align: .Center }, |mut v| {
+                        draw_symbol(mut v, "ico", "checkmark.circle.fill", 14.0, 13.0, 1u8, p.pull_ink)
+                        let st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(p.pull_ink), text_trim: .Cap })
+                        v.text("ok_txt", "No differences found — local and remote folders are in sync.", st)
+                    })
+                } else {
+                    v.col("pr_list", ui.Box { h: .Hug, gap: 4.0 }, |mut v| {
+                        for i in 0u64..repo.status.preview_items.len() {
+                            let line = repo.status.preview_items[i]
+                            let col = if line.starts_with("- del") {
+                                p.danger_ink
+                            } else if line.starts_with("+ add") || line.starts_with("+ dir") {
+                                p.pull_ink
+                            } else if line.starts_with("~ upd") {
+                                p.push_ink
+                            } else {
+                                p.text_secondary
+                            }
+                            let lst = v.style(ui.Style {
+                                font: ui.Font.sized(11.5, ui.FACE_MONO)
+                                color: .Some(col)
+                            })
+                            v.row_ix(i, ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                                v.text("pi", line, lst)
+                            })
+                        }
+                    })
+                }
+            })
+        })
+        return
+    }
+
     v.scroll("changes_scroll", ui.Box { style: panel_st, w: .Fill, h: .Fill }, |mut v| {
         v.col("changes_col", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }, |mut v| {
             draw_section_label(mut v, "wt_hdr", "UNCOMMITTED CHANGES · ${repo.status.dirty_count}", p)
@@ -590,11 +685,21 @@ priv fn draw_info_tab(mut v: ui.View<Msg>, repo: RepoRuntime, home: str, p: Pale
 
     v.scroll("info_scroll", ui.Box { style: panel_st, w: .Fill, h: .Fill }, |mut v| {
         v.col("info_col", ui.Box { w: .Fill, h: .Hug, gap: 11.0 }, |mut v| {
-            draw_kv_row(mut v, "kv_id", "Repository ID", repo.config.id, p)
+            let mode_txt = if repo.config.is_rsync() { "Folder Sync (rsync over SSH)" } else { "Git Repository (SSH)" }
+            draw_kv_row(mut v, "kv_kind", "Sync Type", mode_txt, p)
+            draw_kv_row(mut v, "kv_id", "Entry ID", repo.config.id, p)
             draw_kv_row(mut v, "kv_host", "Remote Host", repo.config.remote_host, p)
             draw_kv_row(mut v, "kv_rpath", "Remote Path", repo.config.remote_repo, p)
-            draw_kv_row(mut v, "kv_url", "SSH Remote URL", "ssh://${repo.config.remote_host}${repo.config.remote_repo}", p)
+            if !repo.config.is_rsync() {
+                draw_kv_row(mut v, "kv_url", "SSH Remote URL", "ssh://${repo.config.remote_host}${repo.config.remote_repo}", p)
+            }
             draw_kv_row(mut v, "kv_lpath", "Local Path", repo.config.local_repo, p)
+            if repo.config.is_rsync() {
+                let ex = if repo.config.excludes.is_empty() { "(none)" } else { format_excludes_csv(repo.config.excludes.view_of()) }
+                let del = if repo.config.delete_extra { "Enabled (--delete)" } else { "Disabled (additive only)" }
+                draw_kv_row(mut v, "kv_ex", "Excludes", ex, p)
+                draw_kv_row(mut v, "kv_del", "Mirror Delete", del, p)
+            }
             draw_kv_row(mut v, "kv_cfg", "Config File", display_path(config_path(home), home), p)
             draw_hairline(mut v, "info_div", p)
             draw_kv_row(mut v, "kv_keys", "Shortcuts", "⌘↓ Pull  ·  ⌘↑ Push  ·  ⌥⌘↑/↓ Reorder  ·  ⌘R Refresh  ·  ⌘N Add", p)

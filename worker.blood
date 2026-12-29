@@ -53,6 +53,7 @@ pub fn run_worker(
                             let op = match retry_action {
                                 .Pull => RepoOp.Pulling
                                 .Push => RepoOp.Pushing
+                                .PreviewPull | .PreviewPush => RepoOp.Previewing
                                 _ => RepoOp.Idle
                             }
                             emit(res_sink, .RepoOpFinished {
@@ -74,20 +75,31 @@ pub fn run_worker(
                 untrack_host(mut active_hosts, host)
                 emit(res_sink, .HostUpdated { host, conn: .Disconnected, detail: "Disconnected" })
             }
-            .RefreshRepo { repo_id, local_repo } => {
-                emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Refreshing, detail: "Checking local git status..." })
-                let st = inspect_local_status(local_repo)
+            .RefreshRepo { repo_id, local_repo, kind } => {
+                emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Refreshing, detail: "Checking local status..." })
+                let st = match kind {
+                    .Git => inspect_local_status(local_repo)
+                    .Rsync => inspect_rsync_local_status(local_repo)
+                }
                 emit(res_sink, .RepoStatusReady { repo_id, status: st })
             }
-            .PullRepo { repo_id, name, remote_host, remote_repo, local_repo } => {
+            .PullRepo { target } => {
                 askpass_seq += 1u64
-                let target = RepoConfig { id: repo_id, name, remote_host, remote_repo, local_repo }
-                handle_pull(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target)
+                match target.entry_kind() {
+                    .Git => handle_pull(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target)
+                    .Rsync => handle_rsync(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target, true, false)
+                }
             }
-            .PushRepo { repo_id, name, remote_host, remote_repo, local_repo } => {
+            .PushRepo { target } => {
                 askpass_seq += 1u64
-                let target = RepoConfig { id: repo_id, name, remote_host, remote_repo, local_repo }
-                handle_push(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target)
+                match target.entry_kind() {
+                    .Git => handle_push(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target)
+                    .Rsync => handle_rsync(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target, false, false)
+                }
+            }
+            .PreviewRsync { target, pull } => {
+                askpass_seq += 1u64
+                handle_rsync(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target, pull, true)
             }
         }
     }
@@ -161,6 +173,7 @@ priv fn ensure_ssh_for_op(
             let op = match action {
                 .Pull => RepoOp.Pulling
                 .Push => RepoOp.Pushing
+                .PreviewPull | .PreviewPush => RepoOp.Previewing
                 _ => RepoOp.Idle
             }
             emit(res_sink, .RepoOpFinished {
@@ -490,5 +503,190 @@ priv fn handle_push(
         summary: "Pushed $name ($branch)"
         error: ""
         status: post
+    })
+}
+
+priv fn handle_rsync(
+    res_sink: std.sync.Sink<WorkerEvent>,
+    mut active_hosts: Vec<str>,
+    pid: u32,
+    self_exe: str,
+    base_env: [str],
+    askpass_seq: u64,
+    target: RepoConfig,
+    pull: bool,
+    dry_run: bool,
+) needs { std.sys.Process, std.sys.Fs, SecHost } {
+    let repo_id = target.id.clone()
+    let name = target.name.clone()
+    let remote_host = target.remote_host.clone()
+    let remote_repo = target.remote_repo.clone()
+    let local_repo = target.local_repo.clone()
+    let op = if dry_run { RepoOp.Previewing } else if pull { RepoOp.Pulling } else { RepoOp.Pushing }
+    let pending = if dry_run {
+        if pull { PendingAction.PreviewPull } else { PendingAction.PreviewPush }
+    } else if pull {
+        PendingAction.Pull
+    } else {
+        PendingAction.Push
+    }
+
+    if (try validate_repo_config(target)) is .Err(ve) {
+        let err = ve.message()
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone(), op, ok: false, warn_only: false, summary: "Invalid config", error: err, status: RepoStatus {}
+        })
+        return
+    }
+
+    let pre = inspect_rsync_local_status(local_repo)
+    if !pull && !pre.cloned {
+        let err = "Local folder $local_repo does not exist."
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone(), op, ok: false, warn_only: false, summary: "Push blocked", error: err, status: pre
+        })
+        return
+    }
+
+    if pull && !dry_run {
+        try {
+            std.sys.Fs.make_dir_all(local_repo)?
+        } catch {
+            std.sys.IoError { path, kind } => {
+                let err = "Could not create local folder $path: ${kind.message()}"
+                emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+                emit(res_sink, .RepoOpFinished {
+                    repo_id: repo_id.clone(), op, ok: false, warn_only: false, summary: "Pull failed", error: err, status: pre
+                })
+                return
+            }
+        }
+    }
+
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op, detail: "Connecting to $remote_host..." })
+    let .Some(sock) = ensure_ssh_for_op(
+        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, remote_host, repo_id, pending,
+    ) else {
+        emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Idle, detail: "" })
+        return
+    }
+
+    let dir_tag = if pull { "Linux -> Mac" } else { "Mac -> Linux" }
+    let verb_tag = if dry_run { "Previewing rsync" } else if pull { "Pulling folder (rsync)" } else { "Pushing folder (rsync)" }
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Step, text: "==> $verb_tag $name ($dir_tag)" })
+
+    if !pull && !dry_run {
+        emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op, detail: "Ensuring remote folder on Linux..." })
+        let mkdir_script = match (try build_remote_mkdir_script(remote_repo)) {
+            .Ok(s) => move s
+            .Err(ve) => {
+                let err = ve.message()
+                emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+                emit(res_sink, .RepoOpFinished {
+                    repo_id: repo_id.clone(), op, ok: false, warn_only: false, summary: "Invalid remote path", error: err, status: pre
+                })
+                return
+            }
+        }
+        let mk_res = run_cmd(
+            "ssh",
+            [
+                "-o", "ControlMaster=no",
+                "-o", "ControlPath=$sock",
+                "-o", "ClearAllForwardings=yes",
+                "-o", "ForwardAgent=no",
+                "-o", "ForwardX11=no",
+                "-o", "PermitLocalCommand=no",
+                "--",
+                remote_host.clone(),
+                mkdir_script,
+            ],
+            "",
+            30u64,
+            .None,
+        )
+        if !mk_res.ok {
+            let err = first_error_line(mk_res.stderr, mk_res.stdout, "Could not create remote folder $remote_repo on $remote_host")
+            emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+            emit(res_sink, .RepoOpFinished {
+                repo_id: repo_id.clone(), op, ok: false, warn_only: false, summary: "Remote prep failed", error: err, status: pre
+            })
+            return
+        }
+    }
+
+    let local_slash = normalize_dir_slash(local_repo)
+    let remote_slash = normalize_dir_slash(remote_repo)
+    let remote_spec = "${remote_host}:${remote_slash}"
+    let (src, dst) = if pull { (remote_spec, local_slash) } else { (local_slash, remote_spec) }
+
+    let phase_txt = if dry_run {
+        "Computing rsync diff ($dir_tag)..."
+    } else if pull {
+        "Syncing files from Linux..."
+    } else {
+        "Syncing files to Linux..."
+    }
+    emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op, detail: phase_txt })
+
+    let ssh_cmd = git_ssh_command(sock)
+    let args = build_rsync_args(.Some(ssh_cmd), target.excludes.view_of(), target.delete_extra, dry_run, src, dst)
+    let res = run_cmd("rsync", args.view_of(), "", 600u64, .None)
+
+    let items = parse_rsync_itemized_lines(res.stdout)
+    let shown: u64 = 0u64
+    for item in items {
+        if shown < 80u64 {
+            let lvl = if item.starts_with("- del") { LogLevel.Warn } else { LogLevel.Info }
+            emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: lvl, text: item.clone() })
+            shown += 1u64
+        }
+    }
+    if items.len() > 80u64 {
+        let extra = items.len() - 80u64
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Info, text: "... and $extra more item(s)" })
+    }
+    if !res.ok {
+        emit_cmd_logs(res_sink, repo_id, false, "", res.stderr)
+    }
+
+    let post = inspect_rsync_local_status(local_repo)
+    if !res.ok {
+        let err = first_error_line(res.stderr, res.stdout, "rsync failed (exit ${res.code})")
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone(), op, ok: false, warn_only: false, summary: "rsync failed", error: err, status: post
+        })
+        return
+    }
+
+    let change_n = items.len()
+    if dry_run {
+        post.preview_items = move items
+        post.preview_label = if pull { "Pull preview (Linux → Mac)" } else { "Push preview (Mac → Linux)" }
+        let summary = if change_n == 0u64 {
+            "Preview: $name already in sync"
+        } else {
+            "Preview: $change_n change(s) ($dir_tag)"
+        }
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Ok, text: summary.clone() })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone(), op, ok: true, warn_only: false, summary, error: "", status: post
+        })
+        return
+    }
+
+    let summary = if change_n == 0u64 {
+        "$name already in sync"
+    } else if pull {
+        "Pulled $change_n item(s) into $name"
+    } else {
+        "Pushed $change_n item(s) from $name"
+    }
+    emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Ok, text: "$summary (${post.head_short})" })
+    emit(res_sink, .RepoOpFinished {
+        repo_id: repo_id.clone(), op, ok: true, warn_only: false, summary, error: "", status: post
     })
 }

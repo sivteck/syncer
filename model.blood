@@ -1,5 +1,11 @@
 namespace syncer
 
+@derive(Copy, Eq, Hash, Show)
+pub enum EntryKind {
+    Git
+    Rsync
+}
+
 @derive(Eq, std.Json)
 pub struct RepoConfig {
     id: str
@@ -7,6 +13,17 @@ pub struct RepoConfig {
     remote_host: str
     remote_repo: str
     local_repo: str
+    kind: str = "git"
+    excludes: Vec<str> = []
+    delete_extra: bool = false
+}
+
+pub fn RepoConfig.entry_kind(rc: RepoConfig) -> EntryKind {
+    if rc.kind == "rsync" { .Rsync } else { .Git }
+}
+
+pub fn RepoConfig.is_rsync(rc: RepoConfig) -> bool {
+    rc.kind == "rsync"
 }
 
 @derive(Eq, std.Json)
@@ -38,6 +55,7 @@ pub enum RepoOp {
     Refreshing
     Pulling
     Pushing
+    Previewing
 }
 
 @derive(Eq)
@@ -52,6 +70,9 @@ pub struct RepoStatus {
     dirty_count: u64 = 0u64
     dirty_files: Vec<str> = []
     recent_commits: Vec<str> = []
+    local_file_count: u64 = 0u64
+    preview_items: Vec<str> = []
+    preview_label: str = ""
     last_summary: str = ""
     last_error: str = ""
 }
@@ -86,6 +107,8 @@ pub enum PendingAction {
     ConnectOnly
     Pull
     Push
+    PreviewPull
+    PreviewPush
 }
 
 @derive(Eq)
@@ -96,9 +119,10 @@ pub struct PendingJob {
 }
 
 pub enum WorkerReq {
-    RefreshRepo { repo_id: str, local_repo: str }
-    PullRepo { repo_id: str, name: str, remote_host: str, remote_repo: str, local_repo: str }
-    PushRepo { repo_id: str, name: str, remote_host: str, remote_repo: str, local_repo: str }
+    RefreshRepo { repo_id: str, local_repo: str, kind: EntryKind }
+    PullRepo { target: RepoConfig }
+    PushRepo { target: RepoConfig }
+    PreviewRsync { target: RepoConfig, pull: bool }
     ConnectHost { host: str, password: Option<str>, retry_repo_id: str, retry_action: PendingAction }
     DisconnectHost { host: str }
     CheckHost { host: str }
@@ -129,12 +153,16 @@ pub fn RepoRuntime.is_busy(r: RepoRuntime) -> bool {
 
 pub fn RepoRuntime.can_pull(r: RepoRuntime) -> bool {
     if r.is_busy() { return false }
+    if r.config.is_rsync() { return true }
     if !r.status.cloned { return true }
     r.status.dirty_count == 0u64
 }
 
 pub fn RepoRuntime.can_push(r: RepoRuntime) -> bool {
     if r.is_busy() { return false }
+    if r.config.is_rsync() {
+        return r.status.cloned
+    }
     r.status.cloned && !r.status.detached && r.status.has_commits && !r.status.branch.is_empty()
 }
 

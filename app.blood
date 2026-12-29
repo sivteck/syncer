@@ -194,6 +194,16 @@ pub fn update_app(
                 queue_push_index(mut s, ix, req_sink)
             }
         }
+        .PreviewPullSelected => {
+            if s.selected_index() is .Some(ix) {
+                queue_preview_index(mut s, ix, true, req_sink)
+            }
+        }
+        .PreviewPushSelected => {
+            if s.selected_index() is .Some(ix) {
+                queue_preview_index(mut s, ix, false, req_sink)
+            }
+        }
         .PullAll => {
             let count = s.repos.len()
             for i in 0u64..count {
@@ -253,28 +263,34 @@ pub fn update_app(
             s.repo_form = RepoForm {
                 mode: .Add
                 editing_id: ""
+                kind: .Git
+                delete_extra: false
                 error: ""
             }
-            // Smart prefill from the user's currently selected or first configured repo.
+            // Smart prefill from the user's currently selected or first configured entry.
             if s.selected_index() is .Some(ix) {
                 let rc = s.repos[ix].config.clone()
                 s.repo_form.host_field.set(rc.remote_host)
                 s.repo_form.remote_field.set(remote_parent_prefix(rc.remote_repo))
             }
             s.repo_form.local_field.set("~/")
+            s.repo_form.excludes_field.set(".DS_Store, .git")
         }
         .OpenEditRepo => {
             if s.selected_index() is .Some(ix) {
                 let rc = s.repos[ix].config.clone()
                 s.repo_form = RepoForm {
                     mode: .Edit
-                    editing_id: rc.id
+                    editing_id: rc.id.clone()
+                    kind: rc.entry_kind()
+                    delete_extra: rc.delete_extra
                     error: ""
                 }
                 s.repo_form.name_field.set(rc.name)
                 s.repo_form.host_field.set(rc.remote_host)
                 s.repo_form.remote_field.set(rc.remote_repo)
                 s.repo_form.local_field.set(display_path(rc.local_repo, s.home))
+                s.repo_form.excludes_field.set(format_excludes_csv(rc.excludes.view_of()))
             }
         }
         .CloseRepoForm => {
@@ -292,6 +308,18 @@ pub fn update_app(
         }
         .FormLocalChange { change } => {
             let _ = s.repo_form.local_field.apply_change(change)
+        }
+        .FormKindSelect { kind } => {
+            s.repo_form.kind = kind
+            if (kind is .Rsync) && s.repo_form.excludes_field.value.trim().is_empty() {
+                s.repo_form.excludes_field.set(".DS_Store, .git")
+            }
+        }
+        .FormExcludesChange { change } => {
+            let _ = s.repo_form.excludes_field.apply_change(change)
+        }
+        .FormToggleDeleteExtra => {
+            s.repo_form.delete_extra = !s.repo_form.delete_extra
         }
         .PickLocalFolder => {
             let start_dir = expand_home(s.repo_form.local_field.value, s.home)
@@ -396,6 +424,7 @@ priv fn queue_refresh_index(mut s: AppState, ix: u64, req_sink: std.sync.Sink<Wo
     let _ = req_sink.try_send(.RefreshRepo {
         repo_id: s.repos[ix].config.id.clone()
         local_repo: s.repos[ix].config.local_repo.clone()
+        kind: s.repos[ix].config.entry_kind()
     })
 }
 
@@ -413,7 +442,7 @@ priv fn queue_refresh_all(mut s: AppState, req_sink: std.sync.Sink<WorkerReq>) {
 
 priv fn queue_pull_index(mut s: AppState, ix: u64, req_sink: std.sync.Sink<WorkerReq>) {
     if ix >= s.repos.len() || s.repos[ix].is_busy() { return }
-    if s.repos[ix].status.cloned && s.repos[ix].status.dirty_count > 0u64 {
+    if !s.repos[ix].config.is_rsync() && s.repos[ix].status.cloned && s.repos[ix].status.dirty_count > 0u64 {
         let _ = s.toasts.push(
             .Warning,
             "Pull paused for ${s.repos[ix].config.name}",
@@ -424,43 +453,51 @@ priv fn queue_pull_index(mut s: AppState, ix: u64, req_sink: std.sync.Sink<Worke
         return
     }
     s.repos[ix].op = .Pulling
-    s.repos[ix].op_detail = "Starting pull..."
+    s.repos[ix].op_detail = if s.repos[ix].config.is_rsync() { "Starting rsync pull..." } else { "Starting pull..." }
     s.repos[ix].status.last_error = ""
     s.active_jobs += 1u64
     let rc = s.repos[ix].config.clone()
-    let _ = req_sink.try_send(.PullRepo {
-        repo_id: rc.id
-        name: rc.name
-        remote_host: rc.remote_host
-        remote_repo: rc.remote_repo
-        local_repo: rc.local_repo
-    })
+    let _ = req_sink.try_send(.PullRepo { target: move rc })
 }
 
 priv fn queue_push_index(mut s: AppState, ix: u64, req_sink: std.sync.Sink<WorkerReq>) {
     if ix >= s.repos.len() || s.repos[ix].is_busy() { return }
     if !s.repos[ix].can_push() {
+        let reason = if s.repos[ix].config.is_rsync() {
+            "Local folder does not exist yet."
+        } else {
+            "Repository needs a checked-out branch with commits."
+        }
         let _ = s.toasts.push(
             .Warning,
             "Cannot push ${s.repos[ix].config.name}",
-            "Repository needs a checked-out branch with commits.",
+            reason,
             4500u32,
             true,
         )
         return
     }
     s.repos[ix].op = .Pushing
-    s.repos[ix].op_detail = "Starting push..."
+    s.repos[ix].op_detail = if s.repos[ix].config.is_rsync() { "Starting rsync push..." } else { "Starting push..." }
     s.repos[ix].status.last_error = ""
     s.active_jobs += 1u64
     let rc = s.repos[ix].config.clone()
-    let _ = req_sink.try_send(.PushRepo {
-        repo_id: rc.id
-        name: rc.name
-        remote_host: rc.remote_host
-        remote_repo: rc.remote_repo
-        local_repo: rc.local_repo
-    })
+    let _ = req_sink.try_send(.PushRepo { target: move rc })
+}
+
+priv fn queue_preview_index(mut s: AppState, ix: u64, pull: bool, req_sink: std.sync.Sink<WorkerReq>) {
+    if ix >= s.repos.len() || s.repos[ix].is_busy() { return }
+    if !s.repos[ix].config.is_rsync() { return }
+    if !pull && !s.repos[ix].status.cloned {
+        let _ = s.toasts.push(.Warning, "Cannot preview push", "Local folder does not exist yet.", 3500u32, true)
+        return
+    }
+    s.repos[ix].op = .Previewing
+    s.repos[ix].op_detail = if pull { "Previewing pull..." } else { "Previewing push..." }
+    s.repos[ix].status.last_error = ""
+    s.active_jobs += 1u64
+    let rc = s.repos[ix].config.clone()
+    let _ = req_sink.try_send(.PreviewRsync { target: move rc, pull })
 }
 
 priv fn handle_save_repo_form(mut s: AppState, req_sink: std.sync.Sink<WorkerReq>) needs { std.sys.Fs, SecHost } {
@@ -468,6 +505,9 @@ priv fn handle_save_repo_form(mut s: AppState, req_sink: std.sync.Sink<WorkerReq
     let remote = s.repo_form.remote_field.value.trim()
     let local_raw = s.repo_form.local_field.value.trim()
     let name_raw = s.repo_form.name_field.value.trim()
+    let kind_str = if s.repo_form.kind is .Rsync { "rsync" } else { "git" }
+    let excludes = if s.repo_form.kind is .Rsync { parse_excludes_csv(s.repo_form.excludes_field.value) } else { [] }
+    let delete_extra = if s.repo_form.kind is .Rsync { s.repo_form.delete_extra } else { false }
 
     let local_expanded = expand_home(local_raw, s.home)
     let name = if name_raw.is_empty() { repo_name_from_path(local_expanded) } else { name_raw }
@@ -477,6 +517,9 @@ priv fn handle_save_repo_form(mut s: AppState, req_sink: std.sync.Sink<WorkerReq
         remote_host: host.clone()
         remote_repo: remote.clone()
         local_repo: local_expanded.clone()
+        kind: kind_str.clone()
+        excludes: excludes.clone()
+        delete_extra
     }
     if (try validate_repo_config(probe)) is .Err(ve) {
         s.repo_form.error = ve.message()
@@ -493,6 +536,9 @@ priv fn handle_save_repo_form(mut s: AppState, req_sink: std.sync.Sink<WorkerReq
                 remote_host: host
                 remote_repo: remote
                 local_repo: local_expanded
+                kind: kind_str
+                excludes
+                delete_extra
             }
             s.repos.push(RepoRuntime { config: move new_cfg })
             s.selected_id = id.clone()
@@ -512,6 +558,9 @@ priv fn handle_save_repo_form(mut s: AppState, req_sink: std.sync.Sink<WorkerReq
                 s.repos[ix].config.remote_host = host
                 s.repos[ix].config.remote_repo = remote
                 s.repos[ix].config.local_repo = local_expanded
+                s.repos[ix].config.kind = kind_str
+                s.repos[ix].config.excludes = excludes
+                s.repos[ix].config.delete_extra = delete_extra
                 s.sync_hosts_from_repos()
                 s.repo_form.mode = .Closed
                 s.repo_form.error = ""
@@ -616,6 +665,8 @@ priv fn drain_worker_events(
                         match retry_action {
                             .Pull => queue_pull_index(mut s, ix, req_sink)
                             .Push => queue_push_index(mut s, ix, req_sink)
+                            .PreviewPull => queue_preview_index(mut s, ix, true, req_sink)
+                            .PreviewPush => queue_preview_index(mut s, ix, false, req_sink)
                             _ => ()
                         }
                     }
@@ -637,9 +688,13 @@ priv fn drain_worker_events(
                 if s.find_repo_index(repo_id) is .Some(ix) {
                     let prev_summary = s.repos[ix].status.last_summary.clone()
                     let prev_error = s.repos[ix].status.last_error.clone()
+                    let prev_items = s.repos[ix].status.preview_items.clone()
+                    let prev_lbl = s.repos[ix].status.preview_label.clone()
                     let st = move status
                     st.last_summary = prev_summary
                     st.last_error = prev_error
+                    st.preview_items = move prev_items
+                    st.preview_label = prev_lbl
                     s.repos[ix].status = move st
                     s.repos[ix].op = .Idle
                     s.repos[ix].op_detail = ""
@@ -647,7 +702,6 @@ priv fn drain_worker_events(
             }
             .RepoOpFinished { repo_id, op, ok, warn_only, summary, error, status } => {
                 dec_jobs(mut s)
-                let _ = op
                 if s.find_repo_index(repo_id) is .Some(ix) {
                     let st = move status
                     if st.checked {
@@ -660,6 +714,11 @@ priv fn drain_worker_events(
                     }
                     s.repos[ix].op = .Idle
                     s.repos[ix].op_detail = ""
+
+                    // Auto-focus Dry-Run Preview tab when an rsync preview completes.
+                    if (op is .Previewing) && ok && s.selected_id == repo_id {
+                        s.active_tab = .Changes
+                    }
 
                     let tone = if !ok {
                         ui.kit.ToastTone.Error
@@ -699,7 +758,7 @@ priv fn persist_config_quiet(s: AppState) needs { std.sys.Fs, SecHost } {
 priv fn update_dock_badge(s: AppState) needs { ui.desktop.Host } {
     let syncing: u64 = 0u64
     for r in s.repos {
-        if r.op is .Pulling | .Pushing {
+        if r.op is .Pulling | .Pushing | .Previewing {
             syncing += 1u64
         }
     }
@@ -714,7 +773,7 @@ priv fn update_dock_badge(s: AppState) needs { ui.desktop.Host } {
 priv fn update_tray_status(s: AppState) needs { TrayHost } {
     let syncing: u64 = 0u64
     for r in s.repos {
-        if r.op is .Pulling | .Pushing {
+        if r.op is .Pulling | .Pushing | .Previewing {
             syncing += 1u64
         }
     }

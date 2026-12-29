@@ -17,10 +17,13 @@ pub enum RepoFormMode {
 pub struct RepoForm {
     mode: RepoFormMode = .Closed
     editing_id: str = ""
+    kind: EntryKind = .Git
     name_field: ui.TextField = ui.TextField {}
     host_field: ui.TextField = ui.TextField {}
     remote_field: ui.TextField = ui.TextField {}
     local_field: ui.TextField = ui.TextField {}
+    excludes_field: ui.TextField = ui.TextField {}
+    delete_extra: bool = false
     error: str = ""
 }
 
@@ -76,6 +79,8 @@ pub enum Msg {
     RefreshAll
     PullSelected
     PushSelected
+    PreviewPullSelected
+    PreviewPushSelected
     PullAll
     PushAll
     ConnectHost { host: str }
@@ -92,6 +97,9 @@ pub enum Msg {
     FormHostChange { change: ui.FieldChange }
     FormRemoteChange { change: ui.FieldChange }
     FormLocalChange { change: ui.FieldChange }
+    FormKindSelect { kind: EntryKind }
+    FormExcludesChange { change: ui.FieldChange }
+    FormToggleDeleteExtra
     PickLocalFolder
     SaveRepoForm
     RequestDeleteRepo

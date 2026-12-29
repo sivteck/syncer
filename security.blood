@@ -130,10 +130,70 @@ pub fn validate_branch_name(branch: str) fails { ValidationError } {
     }
 }
 
+pub fn validate_exclude_pattern(pat: str) fails { ValidationError } {
+    if pat.is_empty() {
+        fail .Empty { field: "Exclude pattern" }
+    }
+    if pat.len() > 256u64 {
+        fail .TooLong { field: "Exclude pattern", max: 256u64 }
+    }
+    for i in 0u64..pat.len() {
+        let b = pat.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 {
+            fail .InvalidChar { field: "Exclude pattern", reason: "control characters or newlines are forbidden" }
+        }
+    }
+}
+
+pub fn parse_excludes_csv(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(",") {
+        let trimmed = part.trim()
+        if !trimmed.is_empty() && !out.contains(trimmed) {
+            out.push(move trimmed)
+        }
+    }
+    out
+}
+
+pub fn format_excludes_csv(excludes: [str]) -> str {
+    let items: Vec<str> = []
+    for ex in excludes {
+        items.push(ex.clone())
+    }
+    std.text.join(items, ", ")
+}
+
+/// Ensures a directory path ends with a single `/` for rsync content-sync semantics
+/// (`src/` -> `dst/`), avoiding accidental nested `dir/dir/` copies.
+pub fn normalize_dir_slash(path: str) -> str
+    ensures { r => r.is_empty() || r.byte(r.len() - 1u64) == '/' }
+{
+    let t = path.trim()
+    if t.is_empty() {
+        return ""
+    }
+    let end = t.len()
+    while end > 1u64 && t.byte(end - 1u64) == '/' {
+        end -= 1u64
+    }
+    if end == 1u64 && t.byte(0u64) == '/' {
+        return "/"
+    }
+    let stem: view str = t[0u64..end]
+    "$stem/"
+}
+
 pub fn validate_repo_config(rc: RepoConfig) fails { ValidationError } {
+    if rc.kind != "git" && rc.kind != "rsync" {
+        fail .InvalidChar { field: "Sync type", reason: "must be 'git' or 'rsync'" }
+    }
     validate_remote_host(rc.remote_host)?
     validate_remote_repo(rc.remote_repo)?
     validate_local_repo(rc.local_repo)?
+    for ex in rc.excludes {
+        validate_exclude_pattern(ex)?
+    }
 }
 
 /// Strictly POSIX single-quote escapes `s` so the result can never break out of

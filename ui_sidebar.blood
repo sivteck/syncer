@@ -261,6 +261,14 @@ priv fn draw_repo_sidebar_row(
                     ui.kit.spinner(mut v, "busy_spin", 12.0, p.accent)
                 } else if !repo.status.checked {
                     draw_status_dot(mut v, "st_chk", p.text_muted, 6.0)
+                } else if repo.config.is_rsync() {
+                    if !repo.status.cloned {
+                        draw_status_badge(mut v, "st_nc", "New", p.card_elevated, p.text_muted, false)
+                    } else if repo.config.delete_extra {
+                        draw_status_badge(mut v, "st_mir", "Mirror", p.warn_soft, p.warn_ink, true)
+                    } else {
+                        draw_status_badge(mut v, "st_fld", "Folder", p.pull_soft, p.pull_ink, true)
+                    }
                 } else if !repo.status.cloned {
                     draw_status_badge(mut v, "st_nc", "New", p.card_elevated, p.text_muted, false)
                 } else if repo.status.dirty_count > 0u64 {
@@ -270,9 +278,11 @@ priv fn draw_repo_sidebar_row(
                 }
             })
 
-            // Bottom line: branch + single-line commit/status summary
+            // Bottom line: branch/rsync chip + single-line commit/status summary
             v.row("meta", ui.Box { h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
-                if repo.status.cloned {
+                if repo.config.is_rsync() {
+                    draw_rsync_chip(mut v, "rs", p, true)
+                } else if repo.status.cloned {
                     let b_label = if repo.status.branch.is_empty() { "detached" } else { repo.status.branch.clone() }
                     draw_branch_chip(mut v, "br", b_label, p, true)
                 }
@@ -282,6 +292,8 @@ priv fn draw_repo_sidebar_row(
                     repo.status.last_error.clone()
                 } else if !repo.status.last_summary.is_empty() {
                     repo.status.last_summary.clone()
+                } else if repo.config.is_rsync() {
+                    if repo.status.cloned { repo.status.head_short.clone() } else { "Not created locally" }
                 } else if repo.status.cloned {
                     let (_, subj) = split_head_commit(repo.status.head_short)
                     if subj.is_empty() { repo.status.head_short.clone() } else { subj }

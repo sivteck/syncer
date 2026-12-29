@@ -861,3 +861,126 @@ test "headless UI renders active drag drop indicator cleanly" {
     let k = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
     assert !(k is ui.engine.FrameKind.Idle)
 }
+
+test "verify: normalize_dir_slash is idempotent and ends with single slash" {
+    verify.property(verify.TrialOptions { seed: 606u64, trials: 300u64, name: "dir_slash" }, |mut t| {
+        let raw = t.ascii(36u64)
+        let n1 = normalize_dir_slash(raw)
+        let n2 = normalize_dir_slash(n1)
+        if n1 != n2 { return false }
+        if n1.is_empty() { return true }
+        if n1.byte(n1.len() - 1u64) != '/' { return false }
+        // Never ends with "//"
+        !(n1.len() >= 2u64 && n1.byte(n1.len() - 2u64) == '/')
+    })
+    assert normalize_dir_slash("/home/dev/data") == "/home/dev/data/"
+    assert normalize_dir_slash("/home/dev/data///") == "/home/dev/data/"
+    assert normalize_dir_slash("/") == "/"
+}
+
+test "verify: build_rsync_args enforces -- separator and --exclude= prefix" {
+    verify.property(verify.TrialOptions { seed: 707u64, trials: 300u64, name: "rsync_args_safety" }, |mut t| {
+        let ex1 = t.ascii(16u64)
+        let del = t.bool()
+        let dry = t.bool()
+        let args = build_rsync_args(.Some("ssh -o ControlMaster=no"), [ex1.clone()], del, dry, "/src/", "/dst/")
+        let n = args.len()
+        if n < 5u64 { return false }
+        // Last three elements must ALWAYS be "--", src, dst
+        if args[n - 3u64] != "--" || args[n - 2u64] != "/src/" || args[n - 1u64] != "/dst/" {
+            return false
+        }
+        // Any exclude with leading '-' must still be bound inside `--exclude=...`
+        let trimmed = ex1.trim()
+        if !trimmed.is_empty() {
+            let found = false
+            for a in args {
+                if a == "--exclude=$trimmed" { found = true }
+            }
+            if !found { return false }
+        }
+        true
+    })
+}
+
+test "rsync: real local dry-run, excludes, transfer, and --delete mirror" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("syncer-rsync-")?
+        let src_dir = "${tmp.path()}/src"
+        let dst_dir = "${tmp.path()}/dst"
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        std.sys.Fs.make_dir_all(src_dir)?
+        std.sys.Fs.make_dir_all(dst_dir)?
+        std.sys.Fs.write("$src_dir/keep.txt", std.bytes.of_str("hello rsync\n"))?
+        std.sys.Fs.write("$src_dir/ignore.tmp", std.bytes.of_str("skip me\n"))?
+        std.sys.Fs.write("$dst_dir/stale.txt", std.bytes.of_str("old file\n"))?
+
+        // 1. Dry-run preview does not write or delete anything
+        let dry_args = build_rsync_args(.None, ["*.tmp"], true, true, normalize_dir_slash(src_dir), normalize_dir_slash(dst_dir))
+        let dry_res = run_cmd("rsync", dry_args.view_of(), "", 15u64, .None)
+        assert dry_res.ok
+        let preview = parse_rsync_itemized_lines(dry_res.stdout)
+        assert !preview.is_empty()
+        assert !(std.sys.Fs.exists("$dst_dir/keep.txt")?)
+        assert std.sys.Fs.exists("$dst_dir/stale.txt")?
+
+        // 2. Real additive sync (delete_extra = false): copies keep.txt, skips *.tmp, keeps stale.txt
+        let add_args = build_rsync_args(.None, ["*.tmp"], false, false, normalize_dir_slash(src_dir), normalize_dir_slash(dst_dir))
+        let add_res = run_cmd("rsync", add_args.view_of(), "", 15u64, .None)
+        assert add_res.ok
+        assert std.sys.Fs.exists("$dst_dir/keep.txt")?
+        assert !(std.sys.Fs.exists("$dst_dir/ignore.tmp")?)
+        assert std.sys.Fs.exists("$dst_dir/stale.txt")?
+
+        // 3. Mirror sync (delete_extra = true): removes stale.txt
+        let mir_args = build_rsync_args(.None, ["*.tmp"], true, false, normalize_dir_slash(src_dir), normalize_dir_slash(dst_dir))
+        let mir_res = run_cmd("rsync", mir_args.view_of(), "", 15u64, .None)
+        assert mir_res.ok
+        assert std.sys.Fs.exists("$dst_dir/keep.txt")?
+        assert !(std.sys.Fs.exists("$dst_dir/stale.txt")?)
+
+        // 4. inspect_rsync_local_status reports folder exists & item count
+        let st = inspect_rsync_local_status(dst_dir)
+        assert st.checked && st.cloned && st.local_file_count == 1u64
+    }
+}
+
+test "headless UI renders rsync folder entry, dry-run preview, and rsync drawer" {
+    let cfg = AppConfig {
+        version: 1u64
+        theme: "dark"
+        desktop_notifications: true
+        repos: [
+            RepoConfig {
+                id: "datasets"
+                name: "datasets"
+                remote_host: "dev@example.local"
+                remote_repo: "/home/dev/datasets"
+                local_repo: "/Users/dev/datasets"
+                kind: "rsync"
+                excludes: [".DS_Store", "*.tmp"]
+                delete_extra: true
+            }
+        ]
+    }
+    let s = AppState.from_config("/Users/dev", move cfg)
+    s.repos[0u64].status = RepoStatus {
+        checked: true
+        cloned: true
+        local_file_count: 12u64
+        head_short: "12 items locally"
+        preview_label: "Pull preview (Linux → Mac)"
+        preview_items: ["+ add   weights.bin", "~ upd   manifest.json", "- del   old.ckpt"]
+    }
+    s.active_tab = .Changes
+    s.repo_form.mode = .Add
+    s.repo_form.kind = .Rsync
+    s.repo_form.delete_extra = true
+
+    let scene = ui.Scene.new<Msg>(980.0, 660.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let k = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
+    assert !(k is ui.engine.FrameKind.Idle)
+}

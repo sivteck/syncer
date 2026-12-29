@@ -209,6 +209,29 @@ priv fn draw_status_badge<Msg>(mut v: ui.View<Msg>, key: str, label: str, bg: ui
     })
 }
 
+priv fn draw_rsync_chip<Msg>(mut v: ui.View<Msg>, key: str, p: Palette, compact: bool) {
+    let pad = if compact { ui.Insets.xy(6.0, 3.0) } else { ui.Insets.xy(8.0, 4.0) }
+    let st = v.style(ui.Style {
+        bg: .Some(p.accent_soft)
+        border_w: 1.0
+        border: .Some(p.accent.with_alpha(0.25))
+        corners: .Squircle
+        radius: 6.0
+        pad
+    })
+    let pt = if compact { 10.5 } else { 11.5 }
+    let icon_pt = if compact { 10.0 } else { 11.0 }
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 4.5, align: .Center }, |mut v| {
+        draw_symbol(mut v, "ico", "folder.fill", icon_pt + 2.0, icon_pt, 1u8, p.accent)
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(pt, ui.FACE_MONO)
+            color: .Some(p.accent)
+            text_trim: .Cap
+        })
+        v.text("txt", "rsync", tst)
+    })
+}
+
 priv fn draw_branch_chip<Msg>(mut v: ui.View<Msg>, key: str, branch: str, p: Palette, compact: bool) {
     let pad = if compact { ui.Insets.xy(6.0, 3.0) } else { ui.Insets.xy(8.0, 4.0) }
     let st = v.style(ui.Style {
@@ -506,7 +529,8 @@ priv fn draw_segmented_tabs(
     mut v: ui.View<Msg>,
     key: str,
     active: DetailTab,
-    dirty_count: u64,
+    is_rsync: bool,
+    secondary_count: u64,
     p: Palette,
 ) {
     let track_st = v.style(ui.Style {
@@ -517,15 +541,18 @@ priv fn draw_segmented_tabs(
         radius: 9.0
         pad: ui.Insets.all(3.0)
     })
-    let changes_lbl = if dirty_count > 0u64 {
-        "Working Tree ($dirty_count)"
+    let mid_sym = if is_rsync { "eye" } else { "doc.text" }
+    let mid_lbl = if is_rsync {
+        if secondary_count > 0u64 { "Preview ($secondary_count)" } else { "Dry-Run Preview" }
+    } else if secondary_count > 0u64 {
+        "Working Tree ($secondary_count)"
     } else {
         "Working Tree"
     }
 
     v.row(key, ui.Box { style: track_st, w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
         draw_tab_item(mut v, "t_act", "terminal", "Activity Log", active is .Activity, p, Msg.SelectTab { idx: 0u64 })
-        draw_tab_item(mut v, "t_wt", "doc.text", changes_lbl, active is .Changes, p, Msg.SelectTab { idx: 1u64 })
+        draw_tab_item(mut v, "t_wt", mid_sym, mid_lbl, active is .Changes, p, Msg.SelectTab { idx: 1u64 })
         draw_tab_item(mut v, "t_inf", "info.circle", "Info", active is .Info, p, Msg.SelectTab { idx: 2u64 })
     })
 }

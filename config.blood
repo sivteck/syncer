@@ -134,6 +134,9 @@ pub fn load_config(home: str) -> AppConfig needs { std.sys.Fs } {
                         remote_host: r.remote_host.trim()
                         remote_repo: r.remote_repo.trim()
                         local_repo: expand_home(r.local_repo, home)
+                        kind: if r.kind.is_empty() { "git" } else { r.kind.trim() }
+                        excludes: r.excludes
+                        delete_extra: r.delete_extra
                     }
                     if (try validate_repo_config(fixed_r)) is .Ok(_) {
                         valid_repos.push(move fixed_r)

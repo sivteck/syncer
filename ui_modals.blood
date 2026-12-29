@@ -1,9 +1,14 @@
 namespace syncer
 
 pub fn draw_overlays(s: AppState, p: Palette, mut v: ui.View<Msg>) {
-    // 1. Add / Edit Repository Right Drawer
+    // 1. Add / Edit Sync Entry Right Drawer
     let form_open = !(s.repo_form.mode is .Closed)
-    let form_title = if s.repo_form.mode is .Edit { "Edit Repository" } else { "Add Repository" }
+    let is_rsync_form = s.repo_form.kind is .Rsync
+    let form_title = if s.repo_form.mode is .Edit {
+        if is_rsync_form { "Edit Folder Sync" } else { "Edit Repository" }
+    } else {
+        if is_rsync_form { "Add Folder Sync" } else { "Add Sync Entry" }
+    }
     ui.kit.drawer(
         mut v,
         "repo_drawer",
@@ -71,14 +76,38 @@ priv fn draw_repo_form_body(mut v: ui.View<Msg>, s: AppState, p: Palette) {
         text_trim: .Cap
     })
 
-    v.col("form_fields", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }, |mut v| {
+    let is_rsync = s.repo_form.kind is .Rsync
+    let remote_lbl = if is_rsync { "Remote Folder Path (Linux)" } else { "Remote Repo Path (Linux)" }
+    let local_lbl = if is_rsync { "Local Folder Path (Mac)" } else { "Local Repo Path (Mac)" }
+    let name_ph = if is_rsync { "e.g. datasets" } else { "e.g. my-app" }
+    let remote_ph = if is_rsync { "/home/user/datasets" } else { "/home/user/my-app" }
+    let local_ph = if is_rsync { "~/datasets" } else { "~/my-app" }
+
+    v.col("form_fields", ui.Box { w: .Fill, h: .Hug, gap: 13.0 }, |mut v| {
         if !s.repo_form.error.is_empty() {
             ui.kit.callout(mut v, "form_err", .Danger, "", s.repo_form.error, s.theme)
         }
 
+        // Sync Type Segmented Switcher (Git Repo | Folder rsync)
+        v.col("f_kind_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+            v.text("lbl_kind", "Sync Type", lbl_st)
+            let seg_st = v.style(ui.Style {
+                bg: .Some(p.surface_inset)
+                border_w: 1.0
+                border: .Some(p.border_subtle)
+                corners: .Squircle
+                radius: 9.0
+                pad: ui.Insets.all(3.0)
+            })
+            v.row("kind_seg", ui.Box { style: seg_st, w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                draw_kind_pill(mut v, "k_git", "arrow.triangle.branch", "Git Repo", !is_rsync, p, Msg.FormKindSelect { kind: .Git })
+                draw_kind_pill(mut v, "k_rs", "folder.fill", "Folder (rsync)", is_rsync, p, Msg.FormKindSelect { kind: .Rsync })
+            })
+        })
+
         v.col("f_name_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
             v.text("lbl_name", "Display Name", lbl_st)
-            ui.kit.field(mut v, "f_name", "e.g. my-app", s.repo_form.name_field, s.theme, |move change| {
+            ui.kit.field(mut v, "f_name", name_ph, s.repo_form.name_field, s.theme, |move change| {
                 Msg.FormNameChange { change }
             })
         })
@@ -91,21 +120,39 @@ priv fn draw_repo_form_body(mut v: ui.View<Msg>, s: AppState, p: Palette) {
         })
 
         v.col("f_remote_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
-            v.text("lbl_remote", "Remote Repo Path (Linux)", lbl_st)
-            ui.kit.field(mut v, "f_remote", "/home/user/my-app", s.repo_form.remote_field, s.theme, |move change| {
+            v.text("lbl_remote", remote_lbl, lbl_st)
+            ui.kit.field(mut v, "f_remote", remote_ph, s.repo_form.remote_field, s.theme, |move change| {
                 Msg.FormRemoteChange { change }
             })
         })
 
         v.col("f_local_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
             v.row("lbl_local_row", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }, |mut v| {
-                v.text("lbl_local", "Local Repo Path (Mac)", lbl_st)
+                v.text("lbl_local", local_lbl, lbl_st)
                 draw_ghost_btn(mut v, "pick_folder", "folder", "Browse...", p, false, Msg.PickLocalFolder)
             })
-            ui.kit.field(mut v, "f_local", "~/my_repo", s.repo_form.local_field, s.theme, |move change| {
+            ui.kit.field(mut v, "f_local", local_ph, s.repo_form.local_field, s.theme, |move change| {
                 Msg.FormLocalChange { change }
             })
         })
+
+        if is_rsync {
+            v.col("f_ex_grp", ui.Box { h: .Hug, gap: 6.0 }, |mut v| {
+                v.text("lbl_ex", "Exclude Patterns (comma-separated)", lbl_st)
+                ui.kit.field(mut v, "f_ex", ".DS_Store, .git, node_modules", s.repo_form.excludes_field, s.theme, |move change| {
+                    Msg.FormExcludesChange { change }
+                })
+            })
+
+            ui.kit.switch(
+                mut v,
+                "f_del_extra",
+                "Delete extra files at destination (--delete)",
+                s.repo_form.delete_extra,
+                Msg.FormToggleDeleteExtra,
+                s.theme,
+            )
+        }
 
         draw_hairline(mut v, "form_div", p)
 
@@ -118,10 +165,55 @@ priv fn draw_repo_form_body(mut v: ui.View<Msg>, s: AppState, p: Palette) {
 
             v.row("form_right_btns", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
                 draw_toolbar_btn(mut v, "btn_cancel", "", "Cancel", p, false, Msg.CloseRepoForm)
-                let save_lbl = if s.repo_form.mode is .Edit { "Save Changes" } else { "Add Repository" }
+                let save_lbl = if s.repo_form.mode is .Edit {
+                    "Save Changes"
+                } else if is_rsync {
+                    "Add Folder Sync"
+                } else {
+                    "Add Repository"
+                }
                 draw_solid_btn(mut v, "btn_save", save_lbl, p.push_top, p.push_bot, p, false, Msg.SaveRepoForm)
             })
         })
+    })
+}
+
+priv fn draw_kind_pill(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    label: str,
+    selected: bool,
+    p: Palette,
+    move msg: Msg,
+) {
+    let st = if selected {
+        v.style(ui.Style {
+            bg: .Some(p.tab_active)
+            border_w: 1.0
+            border: .Some(p.border)
+            corners: .Squircle
+            radius: 6.5
+            pad: ui.Insets.xy(10.0, 0.0)
+        })
+    } else {
+        v.style(ui.Style {
+            hover_bg: .Some(p.row_hover)
+            corners: .Squircle
+            radius: 6.5
+            pad: ui.Insets.xy(10.0, 0.0)
+        })
+    }
+    let ink = if selected { p.text } else { p.text_muted }
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, justify: .Center }, |mut v| {
+        v.on_click(move msg)
+        draw_symbol(mut v, "ico", symbol, 13.0, 11.5, if selected { 2u8 } else { 0u8 }, ink)
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(12.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+            color: .Some(ink)
+            text_trim: .Cap
+        })
+        v.text("lbl", label, tst)
     })
 }
 
