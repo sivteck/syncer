@@ -1,0 +1,776 @@
+namespace syncer
+
+// Inverse of `shell_single_quote` used as a verification oracle.
+priv fn shell_single_unquote(q: str) -> Option<str> {
+    if q.len() < 2u64 || q.byte(0u64) != '\'' || q.byte(q.len() - 1u64) != '\'' {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(q.len())
+    let i: u64 = 1u64
+    let end = q.len() - 1u64
+    while i < end {
+        let b = q.byte(i)
+        if b == '\'' {
+            if i + 3u64 < end && q.byte(i + 1u64) == '\\' && q.byte(i + 2u64) == '\'' && q.byte(i + 3u64) == '\'' {
+                out.push_byte('\'')
+                i += 4u64
+            } else {
+                return .None
+            }
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
+}
+
+// ============================================================================
+// 1. Security & Parsing Property-Based Verification (pkg/verify)
+// ============================================================================
+
+test "verify: shell_single_quote roundtrips arbitrary ASCII and quotes" {
+    verify.property(verify.TrialOptions { seed: 42u64, trials: 400u64, name: "shell_quote_rt" }, |mut t| {
+        let raw = t.ascii(48u64)
+        let quoted = shell_single_quote(raw)
+        if quoted.len() < 2u64 || quoted.byte(0u64) != '\'' || quoted.byte(quoted.len() - 1u64) != '\'' {
+            return false
+        }
+        match shell_single_unquote(quoted) {
+            .Some(rt) => rt == raw
+            .None => false
+        }
+    })
+}
+
+test "verify: shell_single_quote handles adversarial metacharacters" {
+    let payloads = [
+        ""
+        "'"
+        "''"
+        "'; rm -rf / #"
+        "$(whoami)`id`"
+        "/home/user/o'reilly & sons; echo pwn"
+        "line1\nline2"
+        "\"double\" 'single' \\slash"
+    ]
+    for p in payloads {
+        let q = shell_single_quote(p)
+        assert shell_single_unquote(q) == .Some(p.clone())
+    }
+}
+
+test "verify: validate_remote_host blocks option and shell injection" {
+    verify.property(verify.TrialOptions { seed: 101u64, trials: 500u64, name: "host_validation" }, |mut t| {
+        let s = t.ascii(40u64)
+        let accepted = (try validate_remote_host(s)) is .Ok(_)
+        if !accepted {
+            return true
+        }
+        // Every accepted host MUST satisfy strict security invariants:
+        if s.is_empty() || s.len() > 253u64 || s.byte(0u64) == '-' {
+            return false
+        }
+        let ats: u64 = 0u64
+        for i in 0u64..s.len() {
+            let b = s.byte(i)
+            if !is_safe_host_byte(b) { return false }
+            if b == '@' { ats += 1u64 }
+        }
+        if ats > 1u64 { return false }
+        // Must also produce a macOS-safe socket path (< 100 bytes).
+        ssh_socket_path(99999u32, s).len() < MAX_MACOS_SOCK_PATH
+    })
+}
+
+test "verify: known malicious host/path/branch payloads are rejected" {
+    let bad_hosts = [
+        ""
+        "-oProxyCommand=id"
+        "user@-oProxyCommand=id"
+        "user@host;id"
+        "user@host $(id)"
+        "user@host\nProxyCommand id"
+        "@host"
+        "user@"
+        "a@b@c"
+        "user@host/path"
+    ]
+    for h in bad_hosts {
+        assert (try validate_remote_host(h)) is .Err(_)
+    }
+
+    let bad_paths = [
+        ""
+        "relative/path"
+        "-dash"
+        "/home/dev/../etc/passwd"
+        "/home/dev/.."
+        "/home/dev/repo\n;id"
+        "/home/dev/repo\r"
+    ]
+    for p in bad_paths {
+        assert (try validate_remote_repo(p)) is .Err(_)
+        assert (try validate_local_repo(p)) is .Err(_)
+    }
+
+    let bad_branches = [
+        ""
+        "-main"
+        "--upload-pack=evil"
+        "/main"
+        "main/"
+        "main."
+        "main.lock"
+        "a..b"
+        "a//b"
+        "a@{0}"
+        "@"
+        "main;id"
+        "main branch"
+        "feat~1"
+        "feat^2"
+        "a:b"
+        "a?b"
+        "a*b"
+        "a[0]"
+        "a\\b"
+    ]
+    for br in bad_branches {
+        assert (try validate_branch_name(br)) is .Err(_)
+    }
+
+    // Valid inputs pass cleanly
+    assert (try validate_remote_host("dev@192.168.1.10")) is .Ok(_)
+    assert (try validate_remote_host("workstation-01.lan")) is .Ok(_)
+    assert (try validate_remote_host("dev@[::1]")) is .Ok(_)
+    assert (try validate_remote_repo("/home/dev/o'reilly_repo")) is .Ok(_)
+    assert (try validate_branch_name("feature/sync-v2")) is .Ok(_)
+
+    // Single quote in valid remote path is safely escaped in prep script (no raw interpolation!)
+    let prep = build_remote_prep_script("/home/dev/o'reilly", "feature/sync-v2")?
+    assert prep.contains("'\\''")
+    assert prep.contains("printf ")
+}
+
+test "verify: ssh_socket_path always fits macOS sun_path limit" {
+    verify.property(verify.TrialOptions { seed: 202u64, trials: 400u64, name: "sock_path_len" }, |mut t| {
+        let pid = t.draw<u32>()
+        let host = t.ascii(160u64)
+        let sock = ssh_socket_path(pid, host)
+        sock.len() < MAX_MACOS_SOCK_PATH && sock.starts_with("/tmp/syncer-") && sock.ends_with(".sock")
+    })
+}
+
+test "verify: slugify_id always yields unique safe identifier" {
+    verify.property(verify.TrialOptions { seed: 303u64, trials: 300u64, name: "slugify_unique" }, |mut t| {
+        let name = t.ascii(32u64)
+        let existing = sample_repos()
+        let slug = slugify_id(name, existing.view_of())
+        if slug.is_empty() { return false }
+        for r in existing {
+            if r.id == slug { return false }
+        }
+        for i in 0u64..slug.len() {
+            let b = slug.byte(i)
+            let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+            if !ok { return false }
+        }
+        true
+    })
+}
+
+test "verify: tampered config entries are rejected on load" {
+    provide { std.sys.MemFs, SecHost.Noop } {
+        let bad_cfg = AppConfig {
+            version: 1u64
+            theme: "dark"
+            desktop_notifications: true
+            repos: [
+                RepoConfig {
+                    id: "evil"
+                    name: "evil"
+                    remote_host: "-oProxyCommand=id"
+                    remote_repo: "/home/dev/repo"
+                    local_repo: "/Users/dev/repo"
+                }
+                RepoConfig {
+                    id: "good"
+                    name: "good"
+                    remote_host: "dev@example.local"
+                    remote_repo: "/home/dev/good"
+                    local_repo: "/Users/dev/good"
+                }
+            ]
+        }
+        save_config("/Users/dev", bad_cfg)?
+        let loaded = load_config("/Users/dev")
+        assert loaded.repos.len() == 1u64
+        assert loaded.repos[0u64].id == "good"
+    }
+}
+
+// ============================================================================
+// 2. Exhaustive State-Space Model Checker + Liveness + Real SUT Conformance
+// ============================================================================
+
+@derive(Copy, Eq, Hash, Show)
+priv struct SyncState {
+    cloned: bool
+    dirty: bool
+    detached: bool
+    has_commits: bool
+    op: RepoOp
+    host_conn: HostConnState
+    auth_open: bool
+    auth_submitting: bool
+    retry_action: PendingAction
+}
+
+@derive(Copy, Eq, Show)
+priv enum SyncAction {
+    StartPull
+    StartPush
+    WorkerAuthNeeded
+    UserSubmitAuth
+    UserCancelAuth
+    WorkerSshConnected
+    WorkerSshFailed
+    WorkerFinishPullOk
+    WorkerFinishPushOk
+    WorkerFinishOpFail
+    DisconnectSsh
+    LocalEdit
+    LocalCommit
+}
+
+@derive(Copy, Eq, Show)
+priv enum SyncPred {
+    IsBusy
+    IsIdle
+    AuthOpen
+    AuthClosed
+}
+
+@derive(Copy, Eq, Show)
+priv enum SyncLaw {
+    WorkerCompletes
+    UserResolvesAuth
+}
+
+@derive(Copy)
+priv struct SyncModel {}
+
+priv fn model_can_pull(s: SyncState) -> bool {
+    (s.op is .Idle) && (!s.cloned || !s.dirty)
+}
+
+priv fn model_can_push(s: SyncState) -> bool {
+    (s.op is .Idle) && s.cloned && !s.detached && s.has_commits
+}
+
+impl verify.Model<SyncState, SyncAction> for SyncModel {
+    fn init(_m: SyncModel, mut out: Vec<SyncState>) {
+        // Initial states: uncloned repo, and clean cloned repo with commits
+        out.push(SyncState {
+            cloned: false, dirty: false, detached: false, has_commits: false,
+            op: .Idle, host_conn: .Disconnected, auth_open: false, auth_submitting: false, retry_action: .None,
+        })
+        out.push(SyncState {
+            cloned: true, dirty: false, detached: false, has_commits: true,
+            op: .Idle, host_conn: .Disconnected, auth_open: false, auth_submitting: false, retry_action: .None,
+        })
+    }
+
+    fn actions(_m: SyncModel, s: SyncState, mut out: Vec<SyncAction>) {
+        if model_can_pull(s) && !s.auth_open {
+            out.push(.StartPull)
+        }
+        if model_can_push(s) && !s.auth_open {
+            out.push(.StartPush)
+        }
+        if (s.op is .Pulling | .Pushing) && !(s.host_conn is .Connected) && !s.auth_open {
+            out.push(.WorkerAuthNeeded)
+            out.push(.WorkerSshConnected)
+            out.push(.WorkerSshFailed)
+        }
+        if s.auth_open && !s.auth_submitting {
+            out.push(.UserSubmitAuth)
+            out.push(.UserCancelAuth)
+        }
+        if s.auth_open && s.auth_submitting {
+            out.push(.WorkerSshConnected)
+            out.push(.WorkerSshFailed)
+        }
+        if (s.op is .Pulling) && (s.host_conn is .Connected) {
+            out.push(.WorkerFinishPullOk)
+            out.push(.WorkerFinishOpFail)
+        }
+        if (s.op is .Pushing) && (s.host_conn is .Connected) {
+            out.push(.WorkerFinishPushOk)
+            out.push(.WorkerFinishOpFail)
+        }
+        if (s.op is .Idle) && (s.host_conn is .Connected) && !s.auth_open {
+            out.push(.DisconnectSsh)
+        }
+        if (s.op is .Idle) && s.cloned && !s.dirty && !s.auth_open {
+            out.push(.LocalEdit)
+        }
+        if (s.op is .Idle) && s.cloned && s.dirty && !s.auth_open {
+            out.push(.LocalCommit)
+        }
+    }
+
+    fn step(_m: SyncModel, s: SyncState, a: SyncAction) -> Option<SyncState> {
+        match a {
+            .StartPull => {
+                if !model_can_pull(s) || s.auth_open { return .None }
+                .Some(SyncState { op: .Pulling, ..s })
+            }
+            .StartPush => {
+                if !model_can_push(s) || s.auth_open { return .None }
+                .Some(SyncState { op: .Pushing, ..s })
+            }
+            .WorkerAuthNeeded => {
+                if !(s.op is .Pulling | .Pushing) || (s.host_conn is .Connected) || s.auth_open { return .None }
+                let ra = if s.op is .Pulling { PendingAction.Pull } else { PendingAction.Push }
+                .Some(SyncState {
+                    op: .Idle
+                    host_conn: .AuthRequired
+                    auth_open: true
+                    auth_submitting: false
+                    retry_action: ra
+                    ..s
+                })
+            }
+            .UserSubmitAuth => {
+                if !s.auth_open || s.auth_submitting { return .None }
+                .Some(SyncState { host_conn: .Connecting, auth_submitting: true, ..s })
+            }
+            .UserCancelAuth => {
+                if !s.auth_open || s.auth_submitting { return .None }
+                .Some(SyncState {
+                    op: .Idle
+                    auth_open: false
+                    auth_submitting: false
+                    retry_action: .None
+                    ..s
+                })
+            }
+            .WorkerSshConnected => {
+                if s.auth_open && s.auth_submitting {
+                    let next_op = match s.retry_action {
+                        .Pull => if model_can_pull(s) { RepoOp.Pulling } else { RepoOp.Idle }
+                        .Push => if model_can_push(s) { RepoOp.Pushing } else { RepoOp.Idle }
+                        _ => RepoOp.Idle
+                    }
+                    return .Some(SyncState {
+                        op: next_op
+                        host_conn: .Connected
+                        auth_open: false
+                        auth_submitting: false
+                        retry_action: .None
+                        ..s
+                    })
+                }
+                if (s.op is .Pulling | .Pushing) && !(s.host_conn is .Connected) && !s.auth_open {
+                    return .Some(SyncState { host_conn: .Connected, ..s })
+                }
+                .None
+            }
+            .WorkerSshFailed => {
+                if s.auth_open && s.auth_submitting {
+                    return .Some(SyncState { host_conn: .Error, auth_submitting: false, ..s })
+                }
+                if (s.op is .Pulling | .Pushing) && !(s.host_conn is .Connected) && !s.auth_open {
+                    return .Some(SyncState { op: .Idle, host_conn: .Error, ..s })
+                }
+                .None
+            }
+            .WorkerFinishPullOk => {
+                if !(s.op is .Pulling) || !(s.host_conn is .Connected) { return .None }
+                .Some(SyncState { cloned: true, has_commits: true, op: .Idle, ..s })
+            }
+            .WorkerFinishPushOk => {
+                if !(s.op is .Pushing) || !(s.host_conn is .Connected) { return .None }
+                .Some(SyncState { op: .Idle, ..s })
+            }
+            .WorkerFinishOpFail => {
+                if !(s.op is .Pulling | .Pushing) || !(s.host_conn is .Connected) { return .None }
+                .Some(SyncState { op: .Idle, ..s })
+            }
+            .DisconnectSsh => {
+                if !(s.op is .Idle) || !(s.host_conn is .Connected) || s.auth_open { return .None }
+                .Some(SyncState { host_conn: .Disconnected, ..s })
+            }
+            .LocalEdit => {
+                if !(s.op is .Idle) || !s.cloned || s.dirty || s.auth_open { return .None }
+                .Some(SyncState { dirty: true, ..s })
+            }
+            .LocalCommit => {
+                if !(s.op is .Idle) || !s.cloned || !s.dirty || s.auth_open { return .None }
+                .Some(SyncState { dirty: false, has_commits: true, ..s })
+            }
+        }
+    }
+
+    fn check(_m: SyncModel, s: SyncState, mut broken: Vec<verify.FailureId>) {
+        // Safety Invariant 1: Never pull onto a dirty cloned repository.
+        if (s.op is .Pulling) && s.cloned && s.dirty {
+            broken.push(verify.FailureId.invariant("pull", .Custom("dirty_repo_clobber")))
+        }
+        // Safety Invariant 2: Never push uncloned, detached, or commitless repository.
+        if (s.op is .Pushing) && (!s.cloned || s.detached || !s.has_commits) {
+            broken.push(verify.FailureId.invariant("push", .Custom("invalid_push_state")))
+        }
+        // Safety Invariant 3: Auth submission flag cannot be true when dialog is closed.
+        if !s.auth_open && s.auth_submitting {
+            broken.push(verify.FailureId.invariant("auth", .Custom("ghost_auth_submit")))
+        }
+        // Safety Invariant 4: Auth dialog must never remain open once SSH is connected.
+        if s.auth_open && (s.host_conn is .Connected) {
+            broken.push(verify.FailureId.invariant("auth", .Custom("stale_auth_dialog")))
+        }
+        // Safety Invariant 5: Cannot simultaneously run a sync op and show auth dialog.
+        if s.auth_open && !(s.op is .Idle) {
+            broken.push(verify.FailureId.invariant("sync", .Custom("concurrent_op_with_auth")))
+        }
+    }
+}
+
+impl verify.Named<SyncAction> for SyncModel {
+    fn action_name(_m: SyncModel, a: SyncAction) -> str {
+        match a {
+            .StartPull => "start_pull"
+            .StartPush => "start_push"
+            .WorkerAuthNeeded => "worker_auth_needed"
+            .UserSubmitAuth => "user_submit_auth"
+            .UserCancelAuth => "user_cancel_auth"
+            .WorkerSshConnected => "worker_ssh_connected"
+            .WorkerSshFailed => "worker_ssh_failed"
+            .WorkerFinishPullOk => "worker_finish_pull_ok"
+            .WorkerFinishPushOk => "worker_finish_push_ok"
+            .WorkerFinishOpFail => "worker_finish_op_fail"
+            .DisconnectSsh => "disconnect_ssh"
+            .LocalEdit => "local_edit"
+            .LocalCommit => "local_commit"
+        }
+    }
+}
+
+impl verify.Temporal<SyncState, SyncAction, SyncPred, SyncLaw> for SyncModel {
+    fn holds(_m: SyncModel, p: SyncPred, s: SyncState) -> bool {
+        match p {
+            .IsBusy => !(s.op is .Idle)
+            .IsIdle => s.op is .Idle
+            .AuthOpen => s.auth_open
+            .AuthClosed => !s.auth_open
+        }
+    }
+
+    fn law(_m: SyncModel, a: SyncAction) -> Option<SyncLaw> {
+        match a {
+            .WorkerFinishPullOk | .WorkerFinishPushOk | .WorkerFinishOpFail
+                | .WorkerSshConnected | .WorkerSshFailed | .WorkerAuthNeeded => .Some(.WorkerCompletes)
+            .UserCancelAuth => .Some(.UserResolvesAuth)
+            _ => .None
+        }
+    }
+
+    fn law_bit(_m: SyncModel, l: SyncLaw) -> u8 {
+        match l {
+            .WorkerCompletes => 0u8
+            .UserResolvesAuth => 1u8
+        }
+    }
+
+    fn properties(_m: SyncModel, mut props: Vec<verify.Property<SyncPred>>, mut fair: Vec<verify.Fairness<SyncLaw>>) {
+        // Every in-flight Pull/Push must eventually return to Idle.
+        props.push(.LeadsTo { trigger: .IsBusy, response: .IsIdle })
+        // Every SSH Auth dialog must eventually close (resolved or cancelled).
+        props.push(.LeadsTo { trigger: .AuthOpen, response: .AuthClosed })
+
+        fair.push(.Weak { law: .WorkerCompletes })
+        fair.push(.Strong { law: .UserResolvesAuth })
+    }
+}
+
+// Live SUT binding: drives REAL `AppState` + `update_app` + `WorkerEvent` handling
+// across EVERY reachable edge of `SyncModel`!
+priv struct RealAppSut {
+    state: AppState
+    tried_kc: Vec<str>
+    init_cloned: bool
+}
+
+priv fn RealAppSut.new(init_cloned: bool) -> RealAppSut {
+    let sut = RealAppSut {
+        state: make_sut_state(init_cloned)
+        tried_kc: []
+        init_cloned
+    }
+    sut
+}
+
+priv fn make_sut_state(cloned: bool) -> AppState {
+    let cfg = AppConfig {
+        version: 1u64
+        theme: "dark"
+        desktop_notifications: false
+        repos: [
+            RepoConfig {
+                id: "alpha"
+                name: "alpha"
+                remote_host: "dev@example.local"
+                remote_repo: "/home/dev/alpha"
+                local_repo: "/Users/dev/alpha"
+            }
+        ]
+    }
+    let s = AppState.from_config("/Users/dev", move cfg)
+    s.started = true
+    s.repos[0u64].status = RepoStatus {
+        checked: true
+        cloned
+        branch: if cloned { "main" } else { "" }
+        detached: false
+        has_commits: cloned
+        head_short: if cloned { "a1b2c3d init" } else { "" }
+        dirty_count: 0u64
+    }
+    s
+}
+
+priv fn run_sut_msg(mut sut: RealAppSut, move msg: Msg, move evs: Vec<WorkerEvent>) {
+    provide {
+        std.sys.MemFs
+        ui.desktop.Host.Memory
+        ui.desktop.CredentialHost.Memory
+        TrayHost.Noop
+        SecHost.Noop
+    } {
+        let req_ch = std.sync.Channel.new<WorkerReq>(0u64)
+        let res_ch = std.sync.Channel.new<WorkerEvent>(0u64)
+        let req_sink = req_ch.sink()
+        let res_sink = res_ch.sink()
+        for e in move evs {
+            let _ = res_sink.try_send(move e)
+        }
+        let cmds = ui.Cmds.new<Msg>()
+        update_app(mut sut.state, move msg, mut cmds, req_sink, res_ch, mut sut.tried_kc)
+        std.sync.Sink.release(move req_sink)
+        std.sync.Sink.release(move res_sink)
+        std.sync.Channel.release(move req_ch)
+        std.sync.Channel.release(move res_ch)
+    }
+}
+
+impl verify.Sut<SyncState, SyncAction> for RealAppSut {
+    fn reset(mut sut: RealAppSut) {
+        sut.state = make_sut_state(sut.init_cloned)
+        sut.tried_kc = []
+    }
+
+    fn apply(mut sut: RealAppSut, a: SyncAction) fails { verify.Refused } {
+        let host = "dev@example.local"
+        match a {
+            .StartPull => {
+                if !sut.state.repos[0u64].can_pull() || sut.state.auth_dialog.open { fail verify.Refused {} }
+                run_sut_msg(mut sut, .PullSelected, [])
+            }
+            .StartPush => {
+                if !sut.state.repos[0u64].can_push() || sut.state.auth_dialog.open { fail verify.Refused {} }
+                run_sut_msg(mut sut, .PushSelected, [])
+            }
+            .WorkerAuthNeeded => {
+                let op = sut.state.repos[0u64].op
+                let ra = if op is .Pulling { PendingAction.Pull } else { PendingAction.Push }
+                // Mark keychain already attempted so AuthNeeded opens the dialog deterministically.
+                if !sut.tried_kc.contains(host) {
+                    sut.tried_kc.push(host.clone())
+                }
+                run_sut_msg(mut sut, .PollWorker, [
+                    .HostUpdated { host: host.clone(), conn: .AuthRequired, detail: "Password required" }
+                    .AuthNeeded { host: host.clone(), reason: "Password required", retry_repo_id: "alpha", retry_action: ra }
+                    .RepoPhase { repo_id: "alpha", op: .Idle, detail: "" }
+                ])
+            }
+            .UserSubmitAuth => {
+                sut.state.auth_dialog.password_field.set("s3cr3t-pw")
+                sut.state.set_host_state(host, .Connecting, "Connecting...")
+                run_sut_msg(mut sut, .AuthSubmit, [])
+                // Assert password hygiene: UI input buffer is scrubbed immediately on submit!
+                if !sut.state.auth_dialog.password_field.value.is_empty() {
+                    fail verify.Refused {}
+                }
+            }
+            .UserCancelAuth => {
+                run_sut_msg(mut sut, .AuthCancel, [])
+                if !sut.state.auth_dialog.password_field.value.is_empty() || !sut.state.auth_dialog.pending_keychain_pw.is_empty() {
+                    fail verify.Refused {}
+                }
+            }
+            .WorkerSshConnected => {
+                let evs: Vec<WorkerEvent> = [
+                    .HostUpdated { host: host.clone(), conn: .Connected, detail: "Connected" }
+                ]
+                if sut.state.auth_dialog.open && sut.state.auth_dialog.submitting {
+                    let ra = sut.state.auth_dialog.retry_action
+                    evs.push(.HostConnectedForRetry { host: host.clone(), retry_repo_id: "alpha", retry_action: ra })
+                }
+                run_sut_msg(mut sut, .PollWorker, move evs)
+                if !sut.state.auth_dialog.password_field.value.is_empty() || !sut.state.auth_dialog.pending_keychain_pw.is_empty() {
+                    fail verify.Refused {}
+                }
+            }
+            .WorkerSshFailed => {
+                let evs: Vec<WorkerEvent> = [
+                    .HostUpdated { host, conn: .Error, detail: "Connection refused" }
+                ]
+                if !sut.state.auth_dialog.open {
+                    let op = sut.state.repos[0u64].op
+                    evs.push(.RepoOpFinished {
+                        repo_id: "alpha", op, ok: false, warn_only: false,
+                        summary: "SSH failed", error: "Connection refused", status: RepoStatus {},
+                    })
+                }
+                run_sut_msg(mut sut, .PollWorker, move evs)
+                if !sut.state.auth_dialog.pending_keychain_pw.is_empty() {
+                    fail verify.Refused {}
+                }
+            }
+            .WorkerFinishPullOk => {
+                let post = RepoStatus {
+                    checked: true, cloned: true, branch: "main", detached: false,
+                    has_commits: true, head_short: "b2c3d4e pulled", dirty_count: 0u64,
+                }
+                run_sut_msg(mut sut, .PollWorker, [
+                    .RepoOpFinished {
+                        repo_id: "alpha", op: .Pulling, ok: true, warn_only: false,
+                        summary: "Pulled alpha (main)", error: "", status: post,
+                    }
+                ])
+            }
+            .WorkerFinishPushOk => {
+                let post = sut.state.repos[0u64].status.clone()
+                run_sut_msg(mut sut, .PollWorker, [
+                    .RepoOpFinished {
+                        repo_id: "alpha", op: .Pushing, ok: true, warn_only: false,
+                        summary: "Pushed alpha (main)", error: "", status: post,
+                    }
+                ])
+            }
+            .WorkerFinishOpFail => {
+                let op = sut.state.repos[0u64].op
+                let post = sut.state.repos[0u64].status.clone()
+                run_sut_msg(mut sut, .PollWorker, [
+                    .RepoOpFinished {
+                        repo_id: "alpha", op, ok: false, warn_only: false,
+                        summary: "Sync failed", error: "non-fast-forward", status: post,
+                    }
+                ])
+            }
+            .DisconnectSsh => {
+                run_sut_msg(mut sut, .PollWorker, [
+                    .HostUpdated { host, conn: .Disconnected, detail: "Disconnected" }
+                ])
+            }
+            .LocalEdit => {
+                sut.state.repos[0u64].status.dirty_count = 1u64
+            }
+            .LocalCommit => {
+                sut.state.repos[0u64].status.dirty_count = 0u64
+                sut.state.repos[0u64].status.has_commits = true
+            }
+        }
+    }
+
+    fn observe(sut: RealAppSut) -> SyncState {
+        let r = sut.state.repos[0u64]
+        SyncState {
+            cloned: r.status.cloned
+            dirty: r.status.dirty_count > 0u64
+            detached: r.status.detached
+            has_commits: r.status.has_commits
+            op: r.op
+            host_conn: sut.state.host_state("dev@example.local")
+            auth_open: sut.state.auth_dialog.open
+            auth_submitting: sut.state.auth_dialog.submitting
+            retry_action: sut.state.auth_dialog.retry_action
+        }
+    }
+}
+
+test "model check: Syncer safety invariants and temporal liveness" {
+    let sp = verify.spec<SyncModel, SyncState, SyncAction>(SyncModel {})
+    let space = sp.explore(verify.ExploreOptions {
+        name: "syncer_safety"
+        max_states: .Some(10000u64)
+        max_depth: .None
+        deadlock: true
+    })
+    sp.liveness(space, verify.LivenessOptions { name: "syncer_liveness" })
+}
+
+@derive(Copy)
+priv struct SingleInitSyncModel {
+    init_cloned: bool
+}
+
+impl verify.Model<SyncState, SyncAction> for SingleInitSyncModel {
+    fn init(m: SingleInitSyncModel, mut out: Vec<SyncState>) {
+        out.push(SyncState {
+            cloned: m.init_cloned, dirty: false, detached: false, has_commits: m.init_cloned,
+            op: .Idle, host_conn: .Disconnected, auth_open: false, auth_submitting: false, retry_action: .None,
+        })
+    }
+    fn actions(_m: SingleInitSyncModel, s: SyncState, mut out: Vec<SyncAction>) {
+        SyncModel {}.actions(s, mut out)
+    }
+    fn step(_m: SingleInitSyncModel, s: SyncState, a: SyncAction) -> Option<SyncState> {
+        SyncModel {}.step(s, a)
+    }
+    fn check(_m: SingleInitSyncModel, s: SyncState, mut broken: Vec<verify.FailureId>) {
+        SyncModel {}.check(s, mut broken)
+    }
+}
+
+impl verify.Named<SyncAction> for SingleInitSyncModel {
+    fn action_name(_m: SingleInitSyncModel, a: SyncAction) -> str {
+        SyncModel {}.action_name(a)
+    }
+}
+
+test "model check: real AppState conforms to formal SyncModel on every reachable edge" {
+    // Exhaustive conformance from uncloned initial state
+    let sp0 = verify.spec<SingleInitSyncModel, SyncState, SyncAction>(SingleInitSyncModel { init_cloned: false })
+    let g0 = sp0.explore(verify.ExploreOptions { name: "conform_uncloned_space", max_states: .Some(10000u64), max_depth: .None, deadlock: true })
+    let sut0 = RealAppSut.new(false)
+    sp0.conform(g0, mut sut0, verify.ConformOptions { name: "conform_uncloned", mode: .FirstFailure })
+
+    // Exhaustive conformance from cloned initial state
+    let sp1 = verify.spec<SingleInitSyncModel, SyncState, SyncAction>(SingleInitSyncModel { init_cloned: true })
+    let g1 = sp1.explore(verify.ExploreOptions { name: "conform_cloned_space", max_states: .Some(10000u64), max_depth: .None, deadlock: true })
+    let sut1 = RealAppSut.new(true)
+    sp1.conform(g1, mut sut1, verify.ConformOptions { name: "conform_cloned", mode: .FirstFailure })
+}
+
+test "security: SecHost.Live enforces 0700 dir, O_EXCL 0600 secret file, and secure wipe" {
+    provide { std.sys.Host, SecHost.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("syncer-sec-")?
+        let priv_dir = "${tmp.path()}/priv"
+        let sec_file = "$priv_dir/ap.sec"
+        defer std.r#test.TempDir.close_quiet(move tmp)
+
+        assert SecHost.ensure_private_dir(priv_dir)
+        assert SecHost.write_secret_file(sec_file, "top-secret-pass")
+        // Second write to same path MUST fail (O_CREAT | O_EXCL prevents clobber/race).
+        assert !SecHost.write_secret_file(sec_file, "overwrite-attempt")
+        assert std.sys.Fs.exists(sec_file)?
+
+        SecHost.wipe_and_unlink(sec_file)
+        assert !(std.sys.Fs.exists(sec_file)?)
+        SecHost.remove_empty_dir(priv_dir)
+        assert !(std.sys.Fs.exists(priv_dir)?)
+    }
+}

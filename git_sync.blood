@@ -24,7 +24,9 @@ pub fn fnv1a_32(s: str) -> u32 {
     h
 }
 
-pub fn hex_u32(v: u32) -> str {
+pub fn hex_u32(v: u32) -> str
+    ensures { r => r.len() == 8u64 }
+{
     let digits = "0123456789abcdef"
     let b = std.bytes.Bytes.with_capacity(8u64)
     let shift: u32 = 28u32
@@ -37,39 +39,33 @@ pub fn hex_u32(v: u32) -> str {
     b.to_str() ?? "00000000"
 }
 
-pub fn ssh_socket_path(pid: u32, host: str) -> str {
-    let h = hex_u32(fnv1a_32(host))
-    "/tmp/syncer-${pid}-${h}.sock"
+pub fn ssh_runtime_dir(pid: u32) -> str {
+    "/tmp/syncer-$pid"
 }
 
-pub fn shell_single_quote(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
-    out.push_byte('\'')
-    for i in 0u64..s.len() {
-        let ch = s.byte(i)
-        if ch == '\'' {
-            out.push_str("'\\''")
-        } else {
-            out.push_byte(ch)
-        }
-    }
-    out.push_byte('\'')
-    out.to_str() ?? "''"
+pub fn ssh_socket_path(pid: u32, host: str) -> str
+    ensures { r => r.len() < MAX_MACOS_SOCK_PATH }
+{
+    let dir = ssh_runtime_dir(pid)
+    let h = hex_u32(fnv1a_32(host))
+    "$dir/${h}.sock"
 }
 
 pub fn git_ssh_command(sock: str) -> str {
     let q = shell_single_quote(sock)
-    "ssh -o ControlMaster=no -o ControlPath=$q"
+    "ssh -o ControlMaster=no -o ControlPath=$q -o ClearAllForwardings=yes -o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no"
 }
 
-pub fn build_remote_prep_script(remote_repo: str, branch: str) -> str {
+pub fn build_remote_prep_script(remote_repo: str, branch: str) -> str fails { ValidationError } {
+    validate_remote_repo(remote_repo)?
+    validate_branch_name(branch)?
     let q_repo = shell_single_quote(remote_repo)
     let q_git = shell_single_quote("$remote_repo/.git")
     let q_ref = shell_single_quote("refs/heads/$branch")
     let s = "if [ ! -d $q_git ]; then "
-    s.push("echo '  Remote repo not found; creating $remote_repo' >&2; ")
-    s.push("mkdir -p $q_repo && cd $q_repo && git init -q && git symbolic-ref HEAD $q_ref; ")
-    s.push("fi && cd $q_repo && git config --local receive.denyCurrentBranch updateInstead")
+    s.push("printf '  Remote repo not found; creating %s\\n' $q_repo >&2; ")
+    s.push("mkdir -p -- $q_repo && cd -- $q_repo && git init -q && git symbolic-ref HEAD $q_ref; ")
+    s.push("fi && cd -- $q_repo && git config --local receive.denyCurrentBranch updateInstead")
     s
 }
 
@@ -121,9 +117,12 @@ pub fn run_cmd(
 }
 
 pub fn ssh_check_alive(host: str, sock: str) -> bool needs { std.sys.Process } {
+    if (try validate_remote_host(host)) is .Err(_) {
+        return false
+    }
     let res = run_cmd(
         "ssh",
-        ["-O", "check", "-o", "ControlPath=$sock", host.clone()],
+        ["-O", "check", "-o", "ControlPath=$sock", "--", host.clone()],
         "",
         5u64,
         .None,
@@ -132,13 +131,15 @@ pub fn ssh_check_alive(host: str, sock: str) -> bool needs { std.sys.Process } {
 }
 
 pub fn ssh_disconnect(host: str, sock: str) needs { std.sys.Process, std.sys.Fs } {
-    let _ = run_cmd(
-        "ssh",
-        ["-O", "exit", "-o", "ControlPath=$sock", host.clone()],
-        "",
-        5u64,
-        .None,
-    )
+    if (try validate_remote_host(host)) is .Ok(_) {
+        let _ = run_cmd(
+            "ssh",
+            ["-O", "exit", "-o", "ControlPath=$sock", "--", host.clone()],
+            "",
+            5u64,
+            .None,
+        )
+    }
     let _ = try std.sys.Fs.remove(sock)
 }
 
@@ -178,35 +179,68 @@ pub fn is_ssh_auth_failure(stderr: str) -> bool {
 }
 
 pub fn ssh_connect(
+    pid: u32,
     host: str,
     sock: str,
     password: Option<str>,
     self_exe: str,
     base_env: [str],
-) -> SshConnectOutcome needs { std.sys.Process, std.sys.Fs } {
+    askpass_seq: u64,
+) -> SshConnectOutcome needs { std.sys.Process, std.sys.Fs, SecHost } {
+    if (try validate_remote_host(host)) is .Err(e) {
+        return .Failed { error: e.message() }
+    }
+
     if ssh_check_alive(host, sock) {
         return .Connected { sock: sock.clone() }
+    }
+
+    let rt_dir = ssh_runtime_dir(pid)
+    if !SecHost.ensure_private_dir(rt_dir) {
+        return .Failed { error: "Could not create private 0700 SSH runtime directory $rt_dir" }
     }
 
     // Remove any stale socket file first.
     let _ = try std.sys.Fs.remove(sock)
 
-    let err_file = "${sock}.err"
-    let _ = try std.sys.Fs.remove(err_file)
+    let err_file = "$rt_dir/err-$askpass_seq.log"
+    SecHost.wipe_and_unlink(err_file)
+    defer SecHost.wipe_and_unlink(err_file)
+
+    let askpass_file = "$rt_dir/ap-$askpass_seq.sec"
+    let has_pw = false
+    if password is .Some(pw) {
+        SecHost.wipe_and_unlink(askpass_file)
+        if !SecHost.write_secret_file(askpass_file, pw) {
+            return .Failed { error: "Could not stage secure 0600 SSH askpass file" }
+        }
+        has_pw = true
+    }
+    defer {
+        if has_pw {
+            SecHost.wipe_and_unlink(askpass_file)
+        }
+    }
 
     let q_sock = shell_single_quote(sock)
     let q_host = shell_single_quote(host)
     let q_err = shell_single_quote(err_file)
 
-    // Redirect stdout/stderr away from pipes so `ssh -MNf` daemonizing doesn't
-    // hold our captured pipe FDs open after authenticating!
-    let shell_cmd = if password is .Some(_) {
-        "ssh -MNf -o ConnectTimeout=10 -o NumberOfPasswordPrompts=1 -o StrictHostKeyChecking=accept-new -o ControlMaster=yes -o ControlPath=$q_sock -o ControlPersist=10m $q_host </dev/null >/dev/null 2>$q_err"
+    // Hardened OpenSSH ControlMaster:
+    // - No agent/X11/port forwarding, no PermitLocalCommand
+    // - StrictHostKeyChecking=accept-new (TOFU)
+    // - Explicit `--` before host prevents flag injection
+    // - Stdout/stderr redirected away from pipes so `ssh -MNf` doesn't hold pipe FDs open
+    let common_opts = "-o ClearAllForwardings=yes -o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no -o StrictHostKeyChecking=accept-new -o ControlMaster=yes -o ControlPath=$q_sock -o ControlPersist=10m"
+    let shell_cmd = if has_pw {
+        "ssh -MNf -o ConnectTimeout=10 -o NumberOfPasswordPrompts=1 $common_opts -- $q_host </dev/null >/dev/null 2>$q_err"
     } else {
-        "ssh -MNf -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -o ControlMaster=yes -o ControlPath=$q_sock -o ControlPersist=10m $q_host </dev/null >/dev/null 2>$q_err"
+        "ssh -MNf -o BatchMode=yes -o ConnectTimeout=8 $common_opts -- $q_host </dev/null >/dev/null 2>$q_err"
     }
 
-    let custom_env: Option<Vec<str>> = if password is .Some(pw) {
+    // Notice: password NEVER enters the child process environment!
+    // Only the path to the 0600 one-shot secret file is passed.
+    let custom_env: Option<Vec<str>> = if has_pw {
         .Some(make_env_with(
             base_env,
             [
@@ -214,7 +248,7 @@ pub fn ssh_connect(
                 "SSH_ASKPASS_REQUIRE=force",
                 "DISPLAY=:0",
                 "SYNCER_ASKPASS_MODE=1",
-                "SYNCER_ASKPASS_SECRET=$pw",
+                "SYNCER_ASKPASS_FILE=$askpass_file",
             ],
         ))
     } else {
@@ -226,7 +260,6 @@ pub fn ssh_connect(
         std.sys.IoError { .. } => .None
         std.Malformed { .. } => .None
     }
-    let _ = try std.sys.Fs.remove(err_file)
 
     let combined_err = (err_opt ?? res.stderr).trim()
     if combined_err.is_empty() {
@@ -242,7 +275,7 @@ pub fn ssh_connect(
     }
 
     if is_ssh_auth_failure(combined_err) {
-        let reason = if password is .Some(_) {
+        let reason = if has_pw {
             "Authentication failed for $host — check your password and try again."
         } else {
             "SSH key authentication unavailable for $host — enter password once for this session."
@@ -259,6 +292,9 @@ pub fn ssh_connect(
 }
 
 pub fn inspect_local_status(local_repo: str) -> RepoStatus needs { std.sys.Process, std.sys.Fs } {
+    if (try validate_local_repo(local_repo)) is .Err(_) {
+        return RepoStatus { checked: true, cloned: false }
+    }
     let git_dir = "$local_repo/.git"
     let has_git = try { std.sys.Fs.exists(git_dir)? } catch {
         std.sys.IoError { .. } => false

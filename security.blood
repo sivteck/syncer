@@ -1,0 +1,219 @@
+namespace syncer
+
+/// Maximum `sockaddr_un.sun_path` length on macOS is 104 bytes (including NUL).
+pub const MAX_MACOS_SOCK_PATH: u64 = 100u64
+
+@derive(Eq, Show)
+pub enum ValidationError {
+    Empty { field: str }
+    TooLong { field: str, max: u64 }
+    OptionInjection { field: str }
+    InvalidChar { field: str, reason: str }
+    NotAbsolute { field: str }
+    PathTraversal { field: str }
+    InvalidBranch { reason: str }
+}
+
+pub fn ValidationError.message(e: ValidationError) -> str {
+    match e {
+        .Empty { field } => "$field is required."
+        .TooLong { field, max } => "$field exceeds maximum length ($max bytes)."
+        .OptionInjection { field } => "$field cannot start with '-'."
+        .InvalidChar { field, reason } => "$field contains invalid characters ($reason)."
+        .NotAbsolute { field } => "$field must be an absolute path starting with '/'."
+        .PathTraversal { field } => "$field cannot contain '..' path traversal segments."
+        .InvalidBranch { reason } => "Invalid git branch name: $reason."
+    }
+}
+
+pub fn is_safe_host_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') ||
+    (b >= 'A' && b <= 'Z') ||
+    (b >= '0' && b <= '9') ||
+    b == '.' || b == '-' || b == '_' || b == '@' || b == ':' || b == '[' || b == ']'
+}
+
+pub fn validate_remote_host(host: str) fails { ValidationError } {
+    if host.is_empty() {
+        fail .Empty { field: "Remote SSH host" }
+    }
+    if host.len() > 253u64 {
+        fail .TooLong { field: "Remote SSH host", max: 253u64 }
+    }
+    if host.byte(0u64) == '-' {
+        fail .OptionInjection { field: "Remote SSH host" }
+    }
+    let at_count: u64 = 0u64
+    let at_pos: u64 = 0u64
+    for i in 0u64..host.len() {
+        let b = host.byte(i)
+        if !is_safe_host_byte(b) {
+            fail .InvalidChar { field: "Remote SSH host", reason: "only letters, digits, @, ., -, _, :, [, ] allowed" }
+        }
+        if b == '@' {
+            at_count += 1u64
+            at_pos = i
+        }
+    }
+    if at_count > 1u64 {
+        fail .InvalidChar { field: "Remote SSH host", reason: "multiple '@' symbols" }
+    }
+    if at_count == 1u64 && (at_pos == 0u64 || at_pos + 1u64 >= host.len()) {
+        fail .InvalidChar { field: "Remote SSH host", reason: "expected user@hostname" }
+    }
+    if at_count == 1u64 && host.byte(at_pos + 1u64) == '-' {
+        fail .OptionInjection { field: "Remote SSH host" }
+    }
+}
+
+priv fn has_parent_traversal(path: str) -> bool {
+    if path == ".." || path.starts_with("../") || path.ends_with("/..") || path.contains("/../") {
+        return true
+    }
+    false
+}
+
+priv fn validate_abs_path(path: str, field: str) fails { ValidationError } {
+    if path.is_empty() {
+        fail .Empty { field: field.clone() }
+    }
+    if path.len() > 4096u64 {
+        fail .TooLong { field: field.clone(), max: 4096u64 }
+    }
+    if path.byte(0u64) == '-' {
+        fail .OptionInjection { field: field.clone() }
+    }
+    if path.byte(0u64) != '/' {
+        fail .NotAbsolute { field: field.clone() }
+    }
+    for i in 0u64..path.len() {
+        let b = path.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 {
+            fail .InvalidChar { field: field.clone(), reason: "control characters or newlines are forbidden" }
+        }
+    }
+    if has_parent_traversal(path) {
+        fail .PathTraversal { field: field.clone() }
+    }
+}
+
+pub fn validate_remote_repo(path: str) fails { ValidationError } {
+    validate_abs_path(path, "Remote repo path")?
+}
+
+pub fn validate_local_repo(path: str) fails { ValidationError } {
+    validate_abs_path(path, "Local repo path")?
+}
+
+pub fn validate_branch_name(branch: str) fails { ValidationError } {
+    if branch.is_empty() {
+        fail .InvalidBranch { reason: "empty branch name" }
+    }
+    if branch.len() > 255u64 {
+        fail .TooLong { field: "Branch name", max: 255u64 }
+    }
+    if branch.byte(0u64) == '-' {
+        fail .OptionInjection { field: "Branch name" }
+    }
+    if branch == "@" || branch.starts_with("/") || branch.ends_with("/") || branch.ends_with(".") || branch.ends_with(".lock") {
+        fail .InvalidBranch { reason: "illegal leading/trailing git ref syntax" }
+    }
+    if branch.contains("..") || branch.contains("//") || branch.contains("@{") {
+        fail .InvalidBranch { reason: "illegal git ref sequence" }
+    }
+    for i in 0u64..branch.len() {
+        let b = branch.byte(i)
+        if b <= 0x20u8 || b == 0x7fu8 || b == '~' || b == '^' || b == ':' || b == '?' || b == '*' || b == '[' || b == '\\' ||
+           b == ';' || b == '&' || b == '|' || b == '$' || b == '`' || b == '\'' || b == '"' || b == '<' || b == '>' || b == '(' || b == ')' {
+            fail .InvalidBranch { reason: "contains forbidden git ref or shell character" }
+        }
+    }
+}
+
+pub fn validate_repo_config(rc: RepoConfig) fails { ValidationError } {
+    validate_remote_host(rc.remote_host)?
+    validate_remote_repo(rc.remote_repo)?
+    validate_local_repo(rc.local_repo)?
+}
+
+/// Strictly POSIX single-quote escapes `s` so the result can never break out of
+/// single quotes in `/bin/sh` or remote POSIX shells.
+pub fn shell_single_quote(s: str) -> str
+    ensures { r => r.len() >= 2u64 && r.byte(0u64) == '\'' && r.byte(r.len() - 1u64) == '\'' }
+{
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    out.push_byte('\'')
+    for i in 0u64..s.len() {
+        let ch = s.byte(i)
+        if ch == '\'' {
+            out.push_str("'\\''")
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    out.push_byte('\'')
+    out.to_str() ?? "''"
+}
+
+/// Low-level POSIX security primitives (`mac/sec_mac.c`).
+pub shareable extern service SecSys {
+    @target(os = "macos")
+    fn ensure_private_dir(path: [u8]) -> i32 = "syncer_sec_ensure_private_dir"
+
+    @target(os = "macos")
+    fn write_secret_file(path: [u8], data: [u8]) -> i32 = "syncer_sec_write_secret_file"
+
+    @target(os = "macos")
+    fn wipe_and_unlink(path: [u8]) -> i32 = "syncer_sec_wipe_and_unlink"
+
+    @target(os = "macos")
+    fn emit_and_wipe_askpass(path: [u8]) -> i32 = "syncer_sec_emit_and_wipe_askpass"
+
+    @target(os = "macos")
+    fn remove_empty_dir(path: [u8]) -> i32 = "syncer_sec_remove_empty_dir"
+}
+
+pub shareable service SecHost {
+    fn ensure_private_dir(path: str) -> bool
+    fn write_secret_file(path: str, secret: str) -> bool
+    fn wipe_and_unlink(path: str)
+    fn emit_and_wipe_askpass(path: str) -> bool
+    fn remove_empty_dir(path: str)
+}
+
+pub layer SecHost.Live: SecHost needs { SecSys } {
+    fn ensure_private_dir(path: str) -> bool {
+        if !(std.os.target() is .MacOs) { return false }
+        let pb = std.bytes.of_str(path)
+        SecSys.ensure_private_dir(pb.view_of()) == 0i32
+    }
+    fn write_secret_file(path: str, secret: str) -> bool {
+        if !(std.os.target() is .MacOs) { return false }
+        let pb = std.bytes.of_str(path)
+        let db = std.bytes.of_str(secret)
+        SecSys.write_secret_file(pb.view_of(), db.view_of()) == 0i32
+    }
+    fn wipe_and_unlink(path: str) {
+        if !(std.os.target() is .MacOs) { return }
+        let pb = std.bytes.of_str(path)
+        let _ = SecSys.wipe_and_unlink(pb.view_of())
+    }
+    fn emit_and_wipe_askpass(path: str) -> bool {
+        if !(std.os.target() is .MacOs) { return false }
+        let pb = std.bytes.of_str(path)
+        SecSys.emit_and_wipe_askpass(pb.view_of()) == 0i32
+    }
+    fn remove_empty_dir(path: str) {
+        if !(std.os.target() is .MacOs) { return }
+        let pb = std.bytes.of_str(path)
+        let _ = SecSys.remove_empty_dir(pb.view_of())
+    }
+}
+
+pub layer SecHost.Noop: SecHost {
+    fn ensure_private_dir(_path: str) -> bool { true }
+    fn write_secret_file(_path: str, _secret: str) -> bool { true }
+    fn wipe_and_unlink(_path: str) {}
+    fn emit_and_wipe_askpass(_path: str) -> bool { false }
+    fn remove_empty_dir(_path: str) {}
+}

@@ -32,7 +32,7 @@ pub struct LogEntry {
     text: str
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub enum RepoOp {
     Idle
     Refreshing
@@ -56,7 +56,7 @@ pub struct RepoStatus {
     last_error: str = ""
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub enum HostConnState {
     Disconnected
     Connecting
@@ -80,7 +80,7 @@ pub struct RepoRuntime {
     logs: Vec<LogEntry> = []
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub enum PendingAction {
     None
     ConnectOnly

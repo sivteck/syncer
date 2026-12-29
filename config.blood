@@ -126,14 +126,25 @@ pub fn load_config(home: str) -> AppConfig needs { std.sys.Fs } {
                 std.json.Bad { .. } => .None
             }
             if move parsed is .Some(cfg) {
-                let fixed = move cfg
-                for r in mut fixed.repos {
-                    r.local_repo = expand_home(r.local_repo, home)
-                    if r.name.is_empty() {
-                        r.name = repo_name_from_path(r.local_repo)
+                let valid_repos: Vec<RepoConfig> = []
+                for r in move cfg.repos {
+                    let fixed_r = RepoConfig {
+                        id: r.id
+                        name: if r.name.is_empty() { repo_name_from_path(expand_home(r.local_repo, home)) } else { r.name }
+                        remote_host: r.remote_host.trim()
+                        remote_repo: r.remote_repo.trim()
+                        local_repo: expand_home(r.local_repo, home)
+                    }
+                    if (try validate_repo_config(fixed_r)) is .Ok(_) {
+                        valid_repos.push(move fixed_r)
                     }
                 }
-                return fixed
+                return AppConfig {
+                    version: cfg.version
+                    theme: cfg.theme
+                    desktop_notifications: cfg.desktop_notifications
+                    repos: valid_repos
+                }
             }
         }
     }
@@ -146,8 +157,10 @@ pub fn load_config(home: str) -> AppConfig needs { std.sys.Fs } {
     }
 }
 
-pub fn save_config(home: str, cfg: AppConfig) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(config_dir(home))?
+pub fn save_config(home: str, cfg: AppConfig) needs { std.sys.Fs, SecHost } fails { std.sys.IoError } {
+    let dir = config_dir(home)
+    std.sys.Fs.make_dir_all(dir)?
+    let _ = SecHost.ensure_private_dir(dir)
     let compact = std.json.encode(cfg)
     let pretty = try { std.json.format_pretty(compact)? } catch {
         std.json.Bad { .. } => compact

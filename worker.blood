@@ -6,8 +6,9 @@ pub fn run_worker(
     pid: u32,
     self_exe: str,
     base_env: Vec<str>,
-) needs { std.sys.Process, std.sys.Fs } {
+) needs { std.sys.Process, std.sys.Fs, SecHost } {
     let active_hosts: Vec<str> = []
+    let askpass_seq: u64 = 1u64
 
     loop {
         let req = try { req_ch.recv()? } catch {
@@ -27,7 +28,8 @@ pub fn run_worker(
             .ConnectHost { host, password, retry_repo_id, retry_action } => {
                 emit(res_sink, .HostUpdated { host: host.clone(), conn: .Connecting, detail: "Connecting to $host..." })
                 let sock = ssh_socket_path(pid, host)
-                match ssh_connect(host, sock, password, self_exe, base_env.view_of()) {
+                askpass_seq += 1u64
+                match ssh_connect(pid, host, sock, password, self_exe, base_env.view_of(), askpass_seq) {
                     .Connected { .. } => {
                         track_host(mut active_hosts, host)
                         emit(res_sink, .HostUpdated {
@@ -78,21 +80,24 @@ pub fn run_worker(
                 emit(res_sink, .RepoStatusReady { repo_id, status: st })
             }
             .PullRepo { repo_id, name, remote_host, remote_repo, local_repo } => {
+                askpass_seq += 1u64
                 let target = RepoConfig { id: repo_id, name, remote_host, remote_repo, local_repo }
-                handle_pull(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), target)
+                handle_pull(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target)
             }
             .PushRepo { repo_id, name, remote_host, remote_repo, local_repo } => {
+                askpass_seq += 1u64
                 let target = RepoConfig { id: repo_id, name, remote_host, remote_repo, local_repo }
-                handle_push(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), target)
+                handle_push(res_sink, mut active_hosts, pid, self_exe, base_env.view_of(), askpass_seq, target)
             }
         }
     }
 
-    // Cleanly tear down all active SSH ControlMaster sessions on shutdown.
+    // Cleanly tear down all active SSH ControlMaster sessions and private runtime dir on shutdown.
     for h in active_hosts {
         let sock = ssh_socket_path(pid, h)
         ssh_disconnect(h, sock)
     }
+    SecHost.remove_empty_dir(ssh_runtime_dir(pid))
 }
 
 priv fn emit(sink: std.sync.Sink<WorkerEvent>, move ev: WorkerEvent) {
@@ -123,10 +128,11 @@ priv fn ensure_ssh_for_op(
     pid: u32,
     self_exe: str,
     base_env: [str],
+    askpass_seq: u64,
     host: str,
     repo_id: str,
     action: PendingAction,
-) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+) -> Option<str> needs { std.sys.Process, std.sys.Fs, SecHost } {
     let sock = ssh_socket_path(pid, host)
     if ssh_check_alive(host, sock) {
         track_host(mut active_hosts, host)
@@ -137,7 +143,7 @@ priv fn ensure_ssh_for_op(
     emit(res_sink, .HostUpdated { host: host.clone(), conn: .Connecting, detail: "Connecting to $host..." })
     emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Info, text: "Connecting to $host..." })
 
-    match ssh_connect(host, sock, .None, self_exe, base_env) {
+    match ssh_connect(pid, host, sock, .None, self_exe, base_env, askpass_seq) {
         .Connected { sock: s } => {
             track_host(mut active_hosts, host)
             emit(res_sink, .HostUpdated { host: host.clone(), conn: .Connected, detail: "Connected (10m ControlPersist)" })
@@ -177,13 +183,23 @@ priv fn handle_pull(
     pid: u32,
     self_exe: str,
     base_env: [str],
+    askpass_seq: u64,
     target: RepoConfig,
-) needs { std.sys.Process, std.sys.Fs } {
+) needs { std.sys.Process, std.sys.Fs, SecHost } {
     let repo_id = target.id.clone()
     let name = target.name.clone()
     let remote_host = target.remote_host.clone()
     let remote_repo = target.remote_repo.clone()
     let local_repo = target.local_repo.clone()
+
+    if (try validate_repo_config(target)) is .Err(ve) {
+        let err = ve.message()
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone(), op: .Pulling, ok: false, warn_only: false, summary: "Invalid config", error: err, status: RepoStatus {}
+        })
+        return
+    }
 
     emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Checking local repository..." })
 
@@ -207,7 +223,7 @@ priv fn handle_pull(
         }
     }
 
-    // Check dirty state BEFORE even connecting if repo already exists locally!
+    // Check dirty state BEFORE connecting if repo already exists locally!
     let pre = inspect_local_status(local_repo)
     if pre.cloned && pre.dirty_count > 0u64 {
         let warn_msg = "$local_repo has ${pre.dirty_count} local edit(s); skipping pull to avoid clobbering."
@@ -227,9 +243,8 @@ priv fn handle_pull(
 
     emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Connecting to $remote_host..." })
     let .Some(sock) = ensure_ssh_for_op(
-        res_sink, mut active_hosts, pid, self_exe, base_env, remote_host, repo_id, .Pull,
+        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, remote_host, repo_id, .Pull,
     ) else {
-        // Either waiting for password dialog or already emitted failure.
         emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Idle, detail: "" })
         return
     }
@@ -242,7 +257,7 @@ priv fn handle_pull(
         emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Info, text: "git clone $remote_url $local_repo" })
         let clone_res = run_cmd(
             "git",
-            ["-c", "core.sshCommand=$ssh_cmd", "clone", remote_url.clone(), local_repo.clone()],
+            ["-c", "core.sshCommand=$ssh_cmd", "clone", "--", remote_url.clone(), local_repo.clone()],
             "",
             300u64,
             .None,
@@ -271,12 +286,21 @@ priv fn handle_pull(
     }
 
     let branch = if pre.detached || pre.branch.is_empty() { "main" } else { pre.branch.clone() }
+    if (try validate_branch_name(branch)) is .Err(be) {
+        let err = be.message()
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone(), op: .Pulling, ok: false, warn_only: false, summary: "Invalid branch", error: err, status: pre
+        })
+        return
+    }
+
     if pre.is_shallow {
         emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Unshallowing & fetching $branch..." })
         emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Info, text: "Converting existing shallow clone to full history..." })
         let fetch_res = run_cmd(
             "git",
-            ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "fetch", "--unshallow", remote_url.clone(), branch.clone()],
+            ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "fetch", "--unshallow", "--", remote_url.clone(), branch.clone()],
             "",
             180u64,
             .None,
@@ -295,7 +319,7 @@ priv fn handle_pull(
         emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pulling, detail: "Fetching $branch from Linux..." })
         let fetch_res = run_cmd(
             "git",
-            ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "fetch", remote_url.clone(), branch.clone()],
+            ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "fetch", "--", remote_url.clone(), branch.clone()],
             "",
             120u64,
             .None,
@@ -355,13 +379,23 @@ priv fn handle_push(
     pid: u32,
     self_exe: str,
     base_env: [str],
+    askpass_seq: u64,
     target: RepoConfig,
-) needs { std.sys.Process, std.sys.Fs } {
+) needs { std.sys.Process, std.sys.Fs, SecHost } {
     let repo_id = target.id.clone()
     let name = target.name.clone()
     let remote_host = target.remote_host.clone()
     let remote_repo = target.remote_repo.clone()
     let local_repo = target.local_repo.clone()
+
+    if (try validate_repo_config(target)) is .Err(ve) {
+        let err = ve.message()
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+        emit(res_sink, .RepoOpFinished {
+            repo_id: repo_id.clone(), op: .Pushing, ok: false, warn_only: false, summary: "Invalid config", error: err, status: RepoStatus {}
+        })
+        return
+    }
 
     emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pushing, detail: "Validating local branch & commits..." })
 
@@ -376,9 +410,21 @@ priv fn handle_push(
     }
 
     let branch = pre.branch.clone()
+    let prep_script = match (try build_remote_prep_script(remote_repo, branch)) {
+        .Ok(s) => move s
+        .Err(ve) => {
+            let err = ve.message()
+            emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Err, text: "[ERROR] $err" })
+            emit(res_sink, .RepoOpFinished {
+                repo_id: repo_id.clone(), op: .Pushing, ok: false, warn_only: false, summary: "Invalid branch or path", error: err, status: pre
+            })
+            return
+        }
+    }
+
     emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pushing, detail: "Connecting to $remote_host..." })
     let .Some(sock) = ensure_ssh_for_op(
-        res_sink, mut active_hosts, pid, self_exe, base_env, remote_host, repo_id, .Push,
+        res_sink, mut active_hosts, pid, self_exe, base_env, askpass_seq, remote_host, repo_id, .Push,
     ) else {
         emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Idle, detail: "" })
         return
@@ -387,10 +433,19 @@ priv fn handle_push(
     emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Step, text: "==> Pushing committed changes in $name ($branch) (Mac -> Linux)" })
     emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op: .Pushing, detail: "Preparing remote repo on Linux..." })
 
-    let prep_script = build_remote_prep_script(remote_repo, branch)
     let prep_res = run_cmd(
         "ssh",
-        ["-o", "ControlMaster=no", "-o", "ControlPath=$sock", remote_host.clone(), prep_script],
+        [
+            "-o", "ControlMaster=no",
+            "-o", "ControlPath=$sock",
+            "-o", "ClearAllForwardings=yes",
+            "-o", "ForwardAgent=no",
+            "-o", "ForwardX11=no",
+            "-o", "PermitLocalCommand=no",
+            "--",
+            remote_host.clone(),
+            prep_script,
+        ],
         "",
         30u64,
         .None,
@@ -410,7 +465,7 @@ priv fn handle_push(
     let ssh_cmd = git_ssh_command(sock)
     let push_res = run_cmd(
         "git",
-        ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "push", remote_url, "HEAD:refs/heads/$branch"],
+        ["-C", local_repo.clone(), "-c", "core.sshCommand=$ssh_cmd", "push", "--", remote_url, "HEAD:refs/heads/$branch"],
         "",
         180u64,
         .None,

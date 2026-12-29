@@ -36,10 +36,11 @@ test "remote parent prefix helper" {
 test "shell quoting and remote prep script" {
     assert shell_single_quote("simple") == "'simple'"
     assert shell_single_quote("a'b") == "'a'\\''b'"
-    let script = build_remote_prep_script("/home/dev/alpha", "main")
+    let script = build_remote_prep_script("/home/dev/alpha", "main")?
     assert script.contains("receive.denyCurrentBranch updateInstead")
     assert script.contains("refs/heads/main")
     assert script.contains("/home/dev/alpha/.git")
+    assert script.contains("printf ")
 }
 
 test "ssh socket path is short and deterministic" {
@@ -58,7 +59,7 @@ test "slugify avoids duplicates" {
 }
 
 test "config starts empty and roundtrips with MemFs" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, SecHost.Noop } {
         let initial = load_config("/Users/dev")
         assert initial.repos.is_empty()
         assert initial.theme == "dark"

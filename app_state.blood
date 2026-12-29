@@ -29,6 +29,7 @@ pub struct AuthDialog {
     host: str = ""
     reason: str = ""
     password_field: ui.TextField = ui.TextField {}
+    pending_keychain_pw: str = ""
     save_keychain: bool = true
     retry_repo_id: str = ""
     retry_action: PendingAction = .None

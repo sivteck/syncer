@@ -8,10 +8,13 @@ Package {
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
     ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
     ffi: Ffi {
-        symbols: ["syncer_tray_*"]
+        symbols: ["syncer_tray_*", "syncer_sec_*"]
         macos: Link {
-            c_sources: ["mac/tray_mac.m"]
+            c_sources: ["mac/tray_mac.m", "mac/sec_mac.c"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit", "Foundation"]
         }

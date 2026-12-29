@@ -67,7 +67,7 @@ pub fn update_app(
     req_sink: std.sync.Sink<WorkerReq>,
     res_ch: std.sync.Channel<WorkerEvent>,
     mut tried_keychain_hosts: Vec<str>,
-) needs { std.sys.Fs, ui.desktop.Host, ui.desktop.CredentialHost, TrayHost } {
+) needs { std.sys.Fs, ui.desktop.Host, ui.desktop.CredentialHost, TrayHost, SecHost } {
     match move msg {
         .Init => {
             if !s.started {
@@ -300,6 +300,9 @@ pub fn update_app(
                 s.auth_dialog.error = "Please enter the SSH password."
                 return
             }
+            // Clear the visible input buffer immediately so the password never lingers in UI state.
+            s.auth_dialog.password_field.set("")
+            s.auth_dialog.pending_keychain_pw = if s.auth_dialog.save_keychain { pw.clone() } else { "" }
             s.auth_dialog.submitting = true
             s.auth_dialog.error = ""
             let host = s.auth_dialog.host.clone()
@@ -308,7 +311,7 @@ pub fn update_app(
             s.active_jobs += 1u64
             let _ = req_sink.try_send(.ConnectHost {
                 host
-                password: .Some(pw)
+                password: .Some(move pw)
                 retry_repo_id: retry_id
                 retry_action: retry_act
             })
@@ -410,27 +413,25 @@ priv fn queue_push_index(mut s: AppState, ix: u64, req_sink: std.sync.Sink<Worke
     })
 }
 
-priv fn handle_save_repo_form(mut s: AppState, req_sink: std.sync.Sink<WorkerReq>) needs { std.sys.Fs } {
+priv fn handle_save_repo_form(mut s: AppState, req_sink: std.sync.Sink<WorkerReq>) needs { std.sys.Fs, SecHost } {
     let host = s.repo_form.host_field.value.trim()
     let remote = s.repo_form.remote_field.value.trim()
     let local_raw = s.repo_form.local_field.value.trim()
     let name_raw = s.repo_form.name_field.value.trim()
 
-    if host.is_empty() {
-        s.repo_form.error = "Remote SSH host is required (e.g. user@workstation or user@192.168.1.10)."
-        return
-    }
-    if remote.is_empty() || !remote.starts_with("/") {
-        s.repo_form.error = "Remote repo path must be an absolute path (e.g. /home/user/my-repo)."
-        return
-    }
-    if local_raw.is_empty() {
-        s.repo_form.error = "Local repo path is required (e.g. ~/my-repo)."
-        return
-    }
-
     let local_expanded = expand_home(local_raw, s.home)
     let name = if name_raw.is_empty() { repo_name_from_path(local_expanded) } else { name_raw }
+    let probe = RepoConfig {
+        id: "probe"
+        name: name.clone()
+        remote_host: host.clone()
+        remote_repo: remote.clone()
+        local_repo: local_expanded.clone()
+    }
+    if (try validate_repo_config(probe)) is .Err(ve) {
+        s.repo_form.error = ve.message()
+        return
+    }
 
     match s.repo_form.mode {
         .Add => {
@@ -489,8 +490,8 @@ priv fn drain_worker_events(
                 s.set_host_state(host.clone(), conn, move detail)
                 if conn is .Connected {
                     if s.auth_dialog.open && s.auth_dialog.host == host {
-                        if s.auth_dialog.save_keychain && !s.auth_dialog.password_field.value.is_empty() {
-                            let secret = std.bytes.of_str(s.auth_dialog.password_field.value)
+                        if s.auth_dialog.save_keychain && !s.auth_dialog.pending_keychain_pw.is_empty() {
+                            let secret = std.bytes.of_str(s.auth_dialog.pending_keychain_pw)
                             let _ = try ui.desktop.CredentialHost.set(KEYCHAIN_SERVICE, host, secret.view_of())
                         }
                         s.auth_dialog = AuthDialog {}
@@ -500,6 +501,7 @@ priv fn drain_worker_events(
                 } else if conn is .Disconnected | .Error {
                     if s.auth_dialog.open && s.auth_dialog.host == host && s.auth_dialog.submitting {
                         s.auth_dialog.submitting = false
+                        s.auth_dialog.pending_keychain_pw = ""
                         s.auth_dialog.error = s.host_detail(host)
                     }
                     dec_jobs(mut s)
@@ -541,6 +543,7 @@ priv fn drain_worker_events(
                 let was_open = s.auth_dialog.open && s.auth_dialog.host == host
                 if was_open {
                     s.auth_dialog.submitting = false
+                    s.auth_dialog.pending_keychain_pw = ""
                     s.auth_dialog.error = reason
                     s.auth_dialog.password_field.set("")
                 } else {
@@ -639,7 +642,7 @@ priv fn dec_jobs(mut s: AppState) {
     }
 }
 
-priv fn persist_config_quiet(s: AppState) needs { std.sys.Fs } {
+priv fn persist_config_quiet(s: AppState) needs { std.sys.Fs, SecHost } {
     let _ = try save_config(s.home, s.to_config())
 }
 

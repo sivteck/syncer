@@ -21,20 +21,20 @@ pub fn main() -> u8 {
         ui.desktop.Host.Live
         ui.desktop.CredentialHost.Live
         TrayHost.Live
+        SecHost.Live
     } {
-        // Fast-path SSH_ASKPASS mode: when OpenSSH invokes this binary to supply
-        // a session password for ControlMaster setup, print the secret and exit.
+        // Fast-path SSH_ASKPASS mode: reads a one-time mode-0600 file owned by the
+        // current UID, zero-wipes & unlinks it immediately, emits the secret, and exits.
+        // The password never enters argv or any process environment.
         if std.sys.Env.var("SYNCER_ASKPASS_MODE") is .Some(mode) {
             if mode == "1" {
-                let secret = std.sys.Env.var("SYNCER_ASKPASS_SECRET") ?? ""
-                try {
-                    let line = "$secret\n"
-                    let bytes = std.bytes.of_str(line)
-                    std.sys.Stdio.write_out(bytes.view_of())?
-                } catch {
-                    std.sys.IoError { .. } => return 1u8
+                let .Some(ap_file) = std.sys.Env.var("SYNCER_ASKPASS_FILE") else {
+                    return 1u8
                 }
-                return 0u8
+                if SecHost.emit_and_wipe_askpass(ap_file) {
+                    return 0u8
+                }
+                return 1u8
             }
         }
 
