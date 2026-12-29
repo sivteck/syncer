@@ -982,11 +982,25 @@ priv fn drain_worker_events(
                     let prev_error = s.repos[ix].status.last_error.clone()
                     let prev_items = s.repos[ix].status.preview_items.clone()
                     let prev_lbl = s.repos[ix].status.preview_label.clone()
+                    let prev_added = s.repos[ix].status.stats.last_added
+                    let prev_updated = s.repos[ix].status.stats.last_updated
+                    let prev_deleted = s.repos[ix].status.stats.last_deleted
+                    let prev_xfer = s.repos[ix].status.stats.last_transferred_bytes
+                    let prev_pulls = s.repos[ix].status.stats.total_pulls
+                    let prev_pushes = s.repos[ix].status.stats.total_pushes
+                    let prev_hist = s.repos[ix].status.stats.history.clone()
                     let st = move status
                     st.last_summary = prev_summary
                     st.last_error = prev_error
                     st.preview_items = move prev_items
                     st.preview_label = prev_lbl
+                    st.stats.last_added = prev_added
+                    st.stats.last_updated = prev_updated
+                    st.stats.last_deleted = prev_deleted
+                    st.stats.last_transferred_bytes = prev_xfer
+                    st.stats.total_pulls = prev_pulls
+                    st.stats.total_pushes = prev_pushes
+                    st.stats.history = move prev_hist
                     s.repos[ix].status = move st
                     s.repos[ix].op = .Idle
                     s.repos[ix].op_detail = ""
@@ -995,14 +1009,41 @@ priv fn drain_worker_events(
             .RepoOpFinished { repo_id, op, ok, warn_only, summary, error, status } => {
                 dec_jobs(mut s)
                 if s.find_repo_index(repo_id) is .Some(ix) {
+                    let prev_pulls = s.repos[ix].status.stats.total_pulls
+                    let prev_pushes = s.repos[ix].status.stats.total_pushes
+                    let prev_hist = s.repos[ix].status.stats.history.clone()
+                    let prev_added = s.repos[ix].status.stats.last_added
+                    let prev_updated = s.repos[ix].status.stats.last_updated
+                    let prev_deleted = s.repos[ix].status.stats.last_deleted
+                    let prev_xfer = s.repos[ix].status.stats.last_transferred_bytes
                     let st = move status
                     if st.checked {
                         st.last_summary = summary.clone()
                         st.last_error = error.clone()
+                        if st.stats.last_added == 0u64 && st.stats.last_updated == 0u64 && st.stats.last_deleted == 0u64 && st.stats.last_transferred_bytes == 0u64 && !(op is .Previewing) && !s.repos[ix].config.is_rsync() {
+                            st.stats.last_added = prev_added
+                            st.stats.last_updated = prev_updated
+                            st.stats.last_deleted = prev_deleted
+                            st.stats.last_transferred_bytes = prev_xfer
+                        }
+                        st.stats.total_pulls = prev_pulls
+                        st.stats.total_pushes = prev_pushes
+                        st.stats.history = move prev_hist
                         s.repos[ix].status = move st
                     } else {
                         s.repos[ix].status.last_summary = summary.clone()
                         s.repos[ix].status.last_error = error.clone()
+                    }
+                    if op is .Pulling {
+                        s.repos[ix].status.stats.total_pulls += 1u64
+                        let items_n = s.repos[ix].status.stats.last_added + s.repos[ix].status.stats.last_updated + s.repos[ix].status.stats.last_deleted
+                        let b_n = s.repos[ix].status.stats.last_transferred_bytes
+                        push_sync_history(mut s.repos[ix].status.stats.history, SyncHistoryEntry { direction: "pull", ok, items: items_n, bytes: b_n })
+                    } else if op is .Pushing {
+                        s.repos[ix].status.stats.total_pushes += 1u64
+                        let items_n = s.repos[ix].status.stats.last_added + s.repos[ix].status.stats.last_updated + s.repos[ix].status.stats.last_deleted
+                        let b_n = s.repos[ix].status.stats.last_transferred_bytes
+                        push_sync_history(mut s.repos[ix].status.stats.history, SyncHistoryEntry { direction: "push", ok, items: items_n, bytes: b_n })
                     }
                     s.repos[ix].op = .Idle
                     s.repos[ix].op_detail = ""
@@ -1041,6 +1082,17 @@ priv fn dec_jobs(mut s: AppState) {
     if s.active_jobs > 0u64 {
         s.active_jobs -= 1u64
     }
+}
+
+priv fn push_sync_history(mut hist: Vec<SyncHistoryEntry>, move entry: SyncHistoryEntry) {
+    if hist.len() >= 12u64 {
+        let kept: Vec<SyncHistoryEntry> = []
+        for i in 1u64..hist.len() {
+            kept.push(hist[i].clone())
+        }
+        hist = move kept
+    }
+    hist.push(move entry)
 }
 
 priv fn persist_config_quiet(s: AppState) needs { std.sys.Fs, SecHost } {

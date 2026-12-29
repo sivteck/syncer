@@ -55,6 +55,31 @@ priv fn make_demo_state() -> syncer.AppState {
             "3b90f12 Tighten SSH timeout and retry backoff"
             "a01d4c8 Initial server scaffolding"
         ]
+        stats: syncer.RepoStats {
+            total_commits: 184u64
+            branch_count: 4u64
+            tracked_files: 92u64
+            disk_bytes: 19293798u64
+            daily_commits: [1u64, 3u64, 0u64, 4u64, 2u64, 6u64, 1u64, 0u64, 5u64, 7u64, 3u64, 2u64, 5u64, 4u64]
+            top_authors: [
+                syncer.NamedCount { label: "Alex Chen", count: 112u64 }
+                syncer.NamedCount { label: "Sam Patel", count: 49u64 }
+                syncer.NamedCount { label: "Maya Lin", count: 23u64 }
+            ]
+            top_extensions: [
+                syncer.NamedCount { label: ".rs", count: 44u64 }
+                syncer.NamedCount { label: ".ts", count: 21u64 }
+                syncer.NamedCount { label: ".toml", count: 9u64 }
+                syncer.NamedCount { label: ".md", count: 6u64 }
+            ]
+            total_pulls: 3u64
+            total_pushes: 2u64
+            history: [
+                syncer.SyncHistoryEntry { direction: "pull", ok: true }
+                syncer.SyncHistoryEntry { direction: "push", ok: true }
+                syncer.SyncHistoryEntry { direction: "pull", ok: true }
+            ]
+        }
         last_summary: "Pulled api-server (main)"
     }
     s.repos[0u64].push_log(.Info, "Connecting to dev@linux-box.lan...")
@@ -89,6 +114,30 @@ priv fn make_demo_state() -> syncer.AppState {
             "+ add   eval/v3/metrics.parquet"
             "- del   checkpoints/epoch_09.safetensors"
         ]
+        stats: syncer.RepoStats {
+            tracked_files: 148u64
+            disk_bytes: 1975684956u64
+            last_added: 3u64
+            last_updated: 1u64
+            last_deleted: 1u64
+            last_transferred_bytes: 44669337u64
+            top_subdirs: [
+                syncer.NamedCount { label: "checkpoints", count: 1460288880u64 }
+                syncer.NamedCount { label: "eval", count: 356515840u64 }
+                syncer.NamedCount { label: "manifests", count: 158880236u64 }
+            ]
+            top_extensions: [
+                syncer.NamedCount { label: ".safetensors", count: 12u64 }
+                syncer.NamedCount { label: ".parquet", count: 64u64 }
+                syncer.NamedCount { label: ".json", count: 48u64 }
+                syncer.NamedCount { label: ".yaml", count: 24u64 }
+            ]
+            total_pulls: 2u64
+            total_pushes: 1u64
+            history: [
+                syncer.SyncHistoryEntry { direction: "pull", ok: true, items: 5u64, bytes: 44669337u64 }
+            ]
+        }
         last_summary: "Preview: 5 change(s) (Linux -> Mac)"
     }
     s.repos[2u64].push_log(.Step, "==> Previewing rsync ml-datasets (Linux -> Mac)")
@@ -157,6 +206,13 @@ pub fn main() -> u8 {
         s.active_tab = .Activity
         if !capture_main(s, "docs/screenshot-light.png") {
             return 4u8
+        }
+
+        s.theme = .Dark
+        s.selected_id = "api-server"
+        s.active_tab = .Stats
+        if !capture_main(s, "docs/screenshot-stats.png") {
+            return 5u8
         }
         0u8
     }

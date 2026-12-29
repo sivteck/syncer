@@ -85,6 +85,41 @@ pub enum RepoOp {
 }
 
 @derive(Eq)
+pub struct NamedCount {
+    label: str = ""
+    count: u64 = 0u64
+}
+
+@derive(Eq)
+pub struct SyncHistoryEntry {
+    direction: str = ""
+    ok: bool = true
+    items: u64 = 0u64
+    bytes: u64 = 0u64
+    duration_ms: u64 = 0u64
+}
+
+@derive(Eq)
+pub struct RepoStats {
+    total_commits: u64 = 0u64
+    branch_count: u64 = 0u64
+    tracked_files: u64 = 0u64
+    disk_bytes: u64 = 0u64
+    daily_commits: Vec<u64> = []
+    top_authors: Vec<NamedCount> = []
+    top_extensions: Vec<NamedCount> = []
+    top_subdirs: Vec<NamedCount> = []
+    last_added: u64 = 0u64
+    last_updated: u64 = 0u64
+    last_deleted: u64 = 0u64
+    last_transferred_bytes: u64 = 0u64
+    last_duration_ms: u64 = 0u64
+    total_pulls: u64 = 0u64
+    total_pushes: u64 = 0u64
+    history: Vec<SyncHistoryEntry> = []
+}
+
+@derive(Eq)
 pub struct DivergenceInfo {
     diverged: bool = false
     branch: str = ""
@@ -111,6 +146,7 @@ pub struct RepoStatus {
     preview_items: Vec<str> = []
     preview_label: str = ""
     divergence: DivergenceInfo = DivergenceInfo {}
+    stats: RepoStats = RepoStats {}
     last_summary: str = ""
     last_error: str = ""
 }

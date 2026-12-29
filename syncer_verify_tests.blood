@@ -1709,3 +1709,122 @@ test "verify: customizable global and per-entry machine names persist cleanly" {
         std.sync.Channel.release(move res_ch)
     }
 }
+
+
+test "verify: stats formatters, commit bucketing, shortlog, extensions, and rsync stats parsers" {
+    assert format_bytes(0u64) == "0 B"
+    assert format_bytes(512u64) == "512 B"
+    assert format_bytes(1536u64) == "1.5 KB"
+    assert format_bytes(5242880u64) == "5.0 MB"
+    assert format_bytes(1073741824u64) == "1.00 GB"
+
+    let now: i64 = 1700000000i64
+    let ts: Vec<i64> = [now - 10i64, now - 100i64, now - 86400i64 * 2i64, now - 86400i64 * 13i64, now - 86400i64 * 20i64]
+    let bins = bucket_commit_timestamps(ts.view_of(), now, 14u64)
+    assert bins.len() == 14u64
+    assert bins[13u64] == 2u64
+    assert bins[11u64] == 1u64
+    assert bins[0u64] == 1u64
+
+    let authors = parse_shortlog_authors("    42\tAlice\n     7\tBob Smith\n", 5u64)
+    assert authors.len() == 2u64
+    assert authors[0u64].label == "Alice" && authors[0u64].count == 42u64
+    assert authors[1u64].label == "Bob Smith" && authors[1u64].count == 7u64
+
+    let exts = count_top_extensions(["src/a.RS", "src/b.rs", "README.md", "Makefile"], 3u64)
+    assert exts.len() == 3u64
+    assert exts[0u64].label == ".rs" && exts[0u64].count == 2u64
+
+    let rs_out = "Number of files: 12\nTotal file size: 9,876 bytes\nTotal transferred file size: 1,234,567 bytes\n"
+    assert parse_rsync_stats_bytes(rs_out) == 1234567u64
+
+    let (add_n, upd_n, del_n) = count_rsync_change_kinds(["+ add   a.txt", "+ dir   d/", "~ upd   b.txt", "- del   c.txt"])
+    assert add_n == 2u64 && upd_n == 1u64 && del_n == 1u64
+}
+
+test "integration: inspect_local_status collects real Git stats and commit activity" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("syncer-stats-test-")?
+        defer { let _ = try tmp.close() }
+        let repo = "${tmp.path()}/repo"
+        std.sys.Fs.make_dir_all(repo)?
+
+        assert run_cmd("git", ["init", "-b", "main", "--", repo.clone()], "", 15u64, .None).ok
+        assert run_cmd("git", ["-C", repo.clone(), "config", "user.email", "dev@example.com"], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", repo.clone(), "config", "user.name", "Dev User"], "", 10u64, .None).ok
+        std.sys.write_text("$repo/main.blood", "fn f() {}\n")?
+        std.sys.write_text("$repo/util.blood", "fn g() {}\n")?
+        std.sys.write_text("$repo/README.md", "# hi\n")?
+        assert run_cmd("git", ["-C", repo.clone(), "add", "."], "", 10u64, .None).ok
+        assert run_cmd("git", ["-C", repo.clone(), "commit", "-m", "initial"], "", 10u64, .None).ok
+
+        let st = inspect_local_status(repo)
+        assert st.checked && st.cloned
+        assert st.stats.total_commits == 1u64
+        assert st.stats.branch_count == 1u64
+        assert st.stats.tracked_files == 3u64
+        assert st.stats.disk_bytes > 0u64
+        assert st.stats.daily_commits.len() == 14u64
+        assert st.stats.daily_commits[13u64] == 1u64
+        assert !st.stats.top_authors.is_empty() && st.stats.top_authors[0u64].label == "Dev User"
+        assert !st.stats.top_extensions.is_empty() && st.stats.top_extensions[0u64].label == ".blood"
+    }
+}
+
+test "ui smoke: Stats tab renders Git and rsync charts cleanly in Dark and Light modes" {
+    let cfg = AppConfig {
+        version: 1u64
+        theme: "dark"
+        desktop_notifications: false
+        run_in_background: true
+        repos: [
+            RepoConfig { id: "g1", name: "g1", remote_host: "dev@box.lan", remote_repo: "/home/dev/g1", local_repo: "/Users/dev/g1", kind: "git" }
+            RepoConfig { id: "r1", name: "r1", remote_host: "dev@box.lan", remote_repo: "/home/dev/r1", local_repo: "/Users/dev/r1", kind: "rsync", delete_extra: true }
+        ]
+    }
+    let s = AppState.from_config("/Users/dev", move cfg)
+    s.started = true
+    s.active_tab = .Stats
+    s.repos[0u64].status.checked = true
+    s.repos[0u64].status.cloned = true
+    s.repos[0u64].status.branch = "main"
+    s.repos[0u64].status.stats = RepoStats {
+        total_commits: 48u64
+        branch_count: 3u64
+        tracked_files: 64u64
+        disk_bytes: 12582912u64
+        daily_commits: [0u64, 2u64, 1u64, 0u64, 4u64, 3u64, 0u64, 1u64, 5u64, 2u64, 0u64, 3u64, 6u64, 4u64]
+        top_authors: [NamedCount { label: "Alice", count: 32u64 }, NamedCount { label: "Bob", count: 16u64 }]
+        top_extensions: [NamedCount { label: ".blood", count: 28u64 }, NamedCount { label: ".md", count: 8u64 }]
+        total_pulls: 2u64
+        total_pushes: 1u64
+        history: [SyncHistoryEntry { direction: "pull", ok: true, items: 0u64, bytes: 0u64 }]
+    }
+    s.repos[1u64].status.checked = true
+    s.repos[1u64].status.cloned = true
+    s.repos[1u64].status.local_file_count = 12u64
+    s.repos[1u64].status.stats = RepoStats {
+        tracked_files: 120u64
+        disk_bytes: 1610612736u64
+        last_added: 5u64
+        last_updated: 3u64
+        last_deleted: 1u64
+        last_transferred_bytes: 44040192u64
+        top_subdirs: [NamedCount { label: "checkpoints", count: 1288490188u64 }, NamedCount { label: "eval", count: 209715200u64 }]
+        top_extensions: [NamedCount { label: ".safetensors", count: 14u64 }, NamedCount { label: ".json", count: 22u64 }]
+        total_pulls: 1u64
+        history: [SyncHistoryEntry { direction: "pull", ok: true, items: 9u64, bytes: 44040192u64 }]
+    }
+
+    let scene = ui.Scene.new<Msg>(980.0, 660.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let k1 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
+    assert !(k1 is ui.engine.FrameKind.Idle)
+
+    s.selected_id = "r1"
+    s.theme = .Light
+    scene.invalidate()
+    let k2 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
+    assert !(k2 is ui.engine.FrameKind.Idle)
+}

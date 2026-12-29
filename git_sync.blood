@@ -83,7 +83,7 @@ pub fn build_rsync_args(
     src: str,
     dst: str,
 ) -> Vec<str> {
-    let args: Vec<str> = ["-az", "--itemize-changes"]
+    let args: Vec<str> = ["-az", "--itemize-changes", "--stats"]
     if ssh_cmd is .Some(cmd) {
         args.push("-e")
         args.push(cmd.clone())
@@ -150,7 +150,7 @@ pub fn parse_rsync_itemized_lines(stdout: str) -> Vec<str> {
     out
 }
 
-pub fn inspect_rsync_local_status(local_dir: str) -> RepoStatus needs { std.sys.Fs } {
+pub fn inspect_rsync_local_status(local_dir: str) -> RepoStatus needs { std.sys.Process, std.sys.Fs } {
     if (try validate_local_repo(local_dir)) is .Err(_) {
         return RepoStatus { checked: true, cloned: false }
     }
@@ -168,12 +168,15 @@ pub fn inspect_rsync_local_status(local_dir: str) -> RepoStatus needs { std.sys.
         .Ok(entries) => entries.len()
         .Err(_) => 0u64
     }
-    let label = if count == 1u64 { "1 item locally" } else { "$count items locally" }
+    let stats = inspect_rsync_stats(local_dir, count)
+    let size_txt = if stats.disk_bytes > 0u64 { " · ${format_bytes(stats.disk_bytes)}" } else { "" }
+    let label = if count == 1u64 { "1 item locally$size_txt" } else { "$count items locally$size_txt" }
     RepoStatus {
         checked: true
         cloned: true
         local_file_count: count
         head_short: label
+        stats
     }
 }
 
@@ -458,6 +461,7 @@ pub fn inspect_local_status(local_repo: str) -> RepoStatus needs { std.sys.Proce
 
     let shallow_res = run_cmd("git", ["-C", local_repo.clone(), "rev-parse", "--is-shallow-repository"], "", 10u64, .None)
     let is_shallow = shallow_res.ok && shallow_res.stdout.trim() == "true"
+    let stats = inspect_git_stats(local_repo, head_ok)
 
     RepoStatus {
         checked: true
@@ -470,6 +474,7 @@ pub fn inspect_local_status(local_repo: str) -> RepoStatus needs { std.sys.Proce
         dirty_count: dirty_files.len()
         dirty_files
         recent_commits
+        stats
     }
 }
 
@@ -675,4 +680,328 @@ pub fn discard_and_reset_to_fetch_head(
         return (false, err)
     }
     (true, "")
+}
+
+pub fn format_bytes(bytes: u64) -> str {
+    let kb: u64 = 1024u64
+    let mb: u64 = 1048576u64
+    let gb: u64 = 1073741824u64
+    if bytes < kb {
+        return "$bytes B"
+    }
+    if bytes < mb {
+        let tenths = (bytes * 10u64) / kb
+        let whole = tenths / 10u64
+        let frac = tenths % 10u64
+        return "${whole}.${frac} KB"
+    }
+    if bytes < gb {
+        let tenths = (bytes * 10u64) / mb
+        let whole = tenths / 10u64
+        let frac = tenths % 10u64
+        return "${whole}.${frac} MB"
+    }
+    let hundredths = (bytes * 100u64) / gb
+    let whole = hundredths / 100u64
+    let frac = hundredths % 100u64
+    if frac < 10u64 {
+        return "${whole}.0${frac} GB"
+    }
+    "${whole}.${frac} GB"
+}
+
+pub fn bucket_commit_timestamps(timestamps: [i64], now_secs: i64, days: u64) -> Vec<u64> {
+    let buckets: Vec<u64> = []
+    if days == 0u64 { return buckets }
+    for _ in 0u64..days {
+        buckets.push(0u64)
+    }
+    let sec_per_day: i64 = 86400i64
+    for ts in timestamps {
+        if ts <= now_secs {
+            let age_days = ((now_secs - ts) / sec_per_day).to_u64()
+            if age_days < days {
+                let ix = (days - 1u64) - age_days
+                buckets[ix] = buckets[ix] + 1u64
+            }
+        }
+    }
+    buckets
+}
+
+pub fn parse_shortlog_authors(stdout: str, limit: u64) -> Vec<NamedCount> {
+    let out: Vec<NamedCount> = []
+    for raw in stdout.lines() {
+        if out.len() >= limit { break }
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let split_at: Option<u64> = .None
+        for i in 0u64..line.len() {
+            let b = line.byte(i)
+            if b == '\t' || b == ' ' {
+                split_at = .Some(i)
+                break
+            }
+        }
+        if split_at is .Some(pos) {
+            let num_v: view str = line[0u64..pos]
+            let rest_v: view str = line[(pos + 1u64)..line.len()]
+            let name = rest_v.trim()
+            let cnt: u64 = try { std.num.parse_u64(num_v.trim())? } catch {
+                std.Malformed { .. } => 0u64
+                std.Overflow {} => 0u64
+            }
+            if cnt > 0u64 && !name.is_empty() {
+                out.push(NamedCount { label: name, count: cnt })
+            }
+        }
+    }
+    out
+}
+
+priv fn ext_of_path(path: str) -> str {
+    let trimmed = path.trim()
+    if trimmed.is_empty() { return "other" }
+    let base = repo_name_from_path(trimmed)
+    let dot_pos: Option<u64> = .None
+    for i in 0u64..base.len() {
+        if base.byte(i) == '.' {
+            dot_pos = .Some(i)
+        }
+    }
+    if dot_pos is .Some(pos) {
+        if pos > 0u64 && pos + 1u64 < base.len() && (base.len() - pos) <= 12u64 {
+            let raw_ext: view str = base[pos..base.len()]
+            let b = std.bytes.Bytes.with_capacity(raw_ext.len())
+            for j in 0u64..raw_ext.len() {
+                let ch = raw_ext.byte(j)
+                if ch >= 'A' && ch <= 'Z' {
+                    b.push_byte(ch + 32u8)
+                } else {
+                    b.push_byte(ch)
+                }
+            }
+            return b.to_str() ?? "other"
+        }
+    }
+    "other"
+}
+
+priv fn sort_named_counts_desc(move items: Vec<NamedCount>, limit: u64) -> Vec<NamedCount> {
+    // Simple selection sort (N is small: unique extensions / top-level dirs).
+    let n = items.len()
+    let i: u64 = 0u64
+    while i < n {
+        let best = i
+        let j = i + 1u64
+        while j < n {
+            if items[j].count > items[best].count {
+                best = j
+            }
+            j += 1u64
+        }
+        if best != i {
+            let tmp = items[i].clone()
+            items[i] = items[best].clone()
+            items[best] = move tmp
+        }
+        i += 1u64
+    }
+    if items.len() <= limit {
+        return items
+    }
+    let out: Vec<NamedCount> = []
+    for k in 0u64..limit {
+        out.push(items[k].clone())
+    }
+    out
+}
+
+pub fn count_top_extensions(paths: [str], limit: u64) -> Vec<NamedCount> {
+    let counts = Map.new<str, u64>()
+    for p in paths {
+        let t = p.trim()
+        if t.is_empty() { continue }
+        let ext = ext_of_path(t)
+        let prev = counts.lookup(ext) ?? 0u64
+        counts.insert(move ext, prev + 1u64)
+    }
+    let items: Vec<NamedCount> = []
+    let keys = counts.keys_view()
+    for k in keys {
+        let c = counts.lookup(k) ?? 0u64
+        items.push(NamedCount { label: k.clone(), count: c })
+    }
+    sort_named_counts_desc(move items, limit)
+}
+
+priv fn parse_first_uint_with_commas(s: str) -> u64 {
+    let b = std.bytes.Bytes.new()
+    let started = false
+    for i in 0u64..s.len() {
+        let ch = s.byte(i)
+        if ch >= '0' && ch <= '9' {
+            started = true
+            b.push_byte(ch)
+        } else if ch == ',' && started {
+            continue
+        } else if started {
+            break
+        }
+    }
+    if b.is_empty() { return 0u64 }
+    let digits = b.to_str() ?? ""
+    try { std.num.parse_u64(digits)? } catch {
+        std.Malformed { .. } => 0u64
+        std.Overflow {} => 0u64
+    }
+}
+
+pub fn parse_rsync_stats_bytes(stdout: str) -> u64 {
+    for raw in stdout.lines() {
+        let line = raw.trim()
+        if line.starts_with("Total transferred file size:") {
+            let rest: view str = line[28u64..line.len()]
+            return parse_first_uint_with_commas(rest.to_owned())
+        }
+    }
+    for raw in stdout.lines() {
+        let line = raw.trim()
+        if line.starts_with("Total bytes received:") {
+            let rest: view str = line[21u64..line.len()]
+            let v = parse_first_uint_with_commas(rest.to_owned())
+            if v > 0u64 { return v }
+        }
+        if line.starts_with("Total bytes sent:") {
+            let rest: view str = line[17u64..line.len()]
+            let v = parse_first_uint_with_commas(rest.to_owned())
+            if v > 0u64 { return v }
+        }
+    }
+    0u64
+}
+
+pub fn count_rsync_change_kinds(items: [str]) -> (u64, u64, u64) {
+    let added: u64 = 0u64
+    let updated: u64 = 0u64
+    let deleted: u64 = 0u64
+    for line in items {
+        if line.starts_with("+ add") || line.starts_with("+ dir") {
+            added += 1u64
+        } else if line.starts_with("~ upd") || line.starts_with("~ dir") {
+            updated += 1u64
+        } else if line.starts_with("- del") {
+            deleted += 1u64
+        }
+    }
+    (added, updated, deleted)
+}
+
+priv fn measure_du_bytes(path: str) -> u64 needs { std.sys.Process } {
+    let res = run_cmd("du", ["-sk", "--", path.clone()], "", 10u64, .None)
+    if !res.ok { return 0u64 }
+    let kb = parse_first_uint_with_commas(res.stdout.trim())
+    kb * 1024u64
+}
+
+priv fn inspect_git_stats(local_repo: str, head_ok: bool) -> RepoStats needs { std.sys.Process } {
+    let stats = RepoStats {}
+    stats.disk_bytes = measure_du_bytes(local_repo)
+
+    let br_res = run_cmd("git", ["-C", local_repo.clone(), "branch", "--list"], "", 10u64, .None)
+    if br_res.ok {
+        let bcnt: u64 = 0u64
+        for line in br_res.stdout.lines() {
+            if !line.trim().is_empty() { bcnt += 1u64 }
+        }
+        stats.branch_count = bcnt
+    }
+
+    let ls_res = run_cmd("git", ["-C", local_repo.clone(), "ls-files"], "", 10u64, .None)
+    if ls_res.ok {
+        let paths: Vec<str> = []
+        for line in ls_res.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() { paths.push(move t) }
+        }
+        stats.tracked_files = paths.len()
+        stats.top_extensions = count_top_extensions(paths.view_of(), 6u64)
+    }
+
+    if !head_ok {
+        return stats
+    }
+
+    let cnt_res = run_cmd("git", ["-C", local_repo.clone(), "rev-list", "--count", "HEAD"], "", 10u64, .None)
+    if cnt_res.ok {
+        stats.total_commits = parse_first_uint_with_commas(cnt_res.stdout.trim())
+    }
+
+    let now_res = run_cmd("date", ["+%s"], "", 5u64, .None)
+    let now_secs: i64 = try { std.num.parse_i64(now_res.stdout.trim())? } catch {
+        std.Malformed { .. } => 0i64
+        std.Overflow {} => 0i64
+    }
+    if now_secs > 0i64 {
+        let log_res = run_cmd("git", ["-C", local_repo.clone(), "log", "--since=14 days ago", "--format=%at"], "", 10u64, .None)
+        let ts_list: Vec<i64> = []
+        if log_res.ok {
+            for line in log_res.stdout.lines() {
+                let t = line.trim()
+                if t.is_empty() { continue }
+                let parsed: Option<i64> = try { .Some(std.num.parse_i64(t)?) } catch {
+                    std.Malformed { .. } => .None
+                    std.Overflow {} => .None
+                }
+                if parsed is .Some(v) { ts_list.push(v) }
+            }
+        }
+        stats.daily_commits = bucket_commit_timestamps(ts_list.view_of(), now_secs, 14u64)
+    }
+
+    let sl_res = run_cmd("git", ["-C", local_repo.clone(), "shortlog", "-sn", "--no-merges", "HEAD"], "", 10u64, .None)
+    if sl_res.ok {
+        stats.top_authors = parse_shortlog_authors(sl_res.stdout, 5u64)
+    }
+
+    stats
+}
+
+priv fn inspect_rsync_stats(local_dir: str, top_level_count: u64) -> RepoStats needs { std.sys.Process, std.sys.Fs } {
+    let stats = RepoStats {}
+    stats.disk_bytes = measure_du_bytes(local_dir)
+
+    // Measure top-level children sizes (capped at 24 entries for speed)
+    let subdirs: Vec<NamedCount> = []
+    if (try std.sys.Fs.list(local_dir)) is .Ok(entries) {
+        let checked: u64 = 0u64
+        for entry in entries {
+            if checked >= 24u64 { break }
+            let name = entry.name
+            if name.is_empty() || name == "." || name == ".." { continue }
+            let full = "$local_dir/$name"
+            let sz = measure_du_bytes(full)
+            if sz > 0u64 {
+                subdirs.push(NamedCount { label: name.clone(), count: sz })
+            }
+            checked += 1u64
+        }
+    }
+    stats.top_subdirs = sort_named_counts_desc(move subdirs, 6u64)
+
+    // Recursive file count & extension breakdown (up to depth 4)
+    let find_res = run_cmd("find", [local_dir.clone(), "-maxdepth", "4", "-type", "f"], "", 10u64, .None)
+    if find_res.ok {
+        let files: Vec<str> = []
+        for line in find_res.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() { files.push(move t) }
+        }
+        stats.tracked_files = if files.is_empty() { top_level_count } else { files.len() }
+        stats.top_extensions = count_top_extensions(files.view_of(), 6u64)
+    } else {
+        stats.tracked_files = top_level_count
+    }
+
+    stats
 }

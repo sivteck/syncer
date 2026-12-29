@@ -10,6 +10,7 @@ pub enum WinId {
 pub enum DetailTab {
     Activity
     Changes
+    Stats
     Info
 }
 
@@ -488,14 +489,16 @@ pub fn tab_index(tab: DetailTab) -> u64 {
     match tab {
         .Activity => 0u64
         .Changes => 1u64
-        .Info => 2u64
+        .Stats => 2u64
+        .Info => 3u64
     }
 }
 
 pub fn tab_from_index(idx: u64) -> DetailTab {
     match idx {
         1u64 => .Changes
-        2u64 => .Info
+        2u64 => .Stats
+        3u64 => .Info
         _ => .Activity
     }
 }

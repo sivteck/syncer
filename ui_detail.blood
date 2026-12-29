@@ -64,6 +64,7 @@ pub fn draw_detail_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         match s.active_tab {
             .Activity => draw_activity_tab(mut v, repo, p)
             .Changes => draw_changes_tab(mut v, repo, p)
+            .Stats => draw_stats_tab(mut v, repo, labels, p)
             .Info => draw_info_tab(mut v, repo, s.home, p)
         }
     })

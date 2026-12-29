@@ -553,7 +553,8 @@ priv fn draw_segmented_tabs(
     v.row(key, ui.Box { style: track_st, w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
         draw_tab_item(mut v, "t_act", "terminal", "Activity Log", active is .Activity, p, Msg.SelectTab { idx: 0u64 })
         draw_tab_item(mut v, "t_wt", mid_sym, mid_lbl, active is .Changes, p, Msg.SelectTab { idx: 1u64 })
-        draw_tab_item(mut v, "t_inf", "info.circle", "Info", active is .Info, p, Msg.SelectTab { idx: 2u64 })
+        draw_tab_item(mut v, "t_st", "chart.bar.fill", "Stats", active is .Stats, p, Msg.SelectTab { idx: 2u64 })
+        draw_tab_item(mut v, "t_inf", "info.circle", "Info", active is .Info, p, Msg.SelectTab { idx: 3u64 })
     })
 }
 

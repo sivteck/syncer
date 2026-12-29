@@ -1,0 +1,495 @@
+namespace syncer
+
+pub fn draw_stats_tab(mut v: ui.View<Msg>, repo: RepoRuntime, labels: MachineLabels, p: Palette) {
+    v.scroll("stats_scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.col("stats_col", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+            if !repo.status.cloned {
+                let empty_st = v.style(ui.Style {
+                    bg: .Some(p.card)
+                    border_w: 1.0
+                    border: .Some(p.border)
+                    corners: .Squircle
+                    radius: 12.0
+                    pad: ui.Insets.all(20.0)
+                })
+                v.row("stats_nc", ui.Box { style: empty_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                    draw_symbol(mut v, "ico", "chart.bar", 16.0, 14.5, 1u8, p.text_muted)
+                    let msg = if repo.config.is_rsync() {
+                        "Local folder does not exist yet — pull from ${labels.remote} to see folder & transfer stats."
+                    } else {
+                        "Repository is not cloned locally yet — clone from ${labels.remote} to see commit charts & stats."
+                    }
+                    let st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(p.text_muted) })
+                    v.text("msg", msg, st)
+                })
+                return
+            }
+
+            if repo.config.is_rsync() {
+                draw_rsync_stats_body(mut v, repo, labels, p)
+            } else {
+                draw_git_stats_body(mut v, repo, labels, p)
+            }
+        })
+    })
+}
+
+priv fn draw_git_stats_body(mut v: ui.View<Msg>, repo: RepoRuntime, labels: MachineLabels, p: Palette) {
+    let st = repo.status.stats
+    let disk_txt = if st.disk_bytes > 0u64 { format_bytes(st.disk_bytes) } else { "—" }
+
+    // 1. 4-Tile KPI Strip
+    v.row("git_kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        draw_kpi_card(mut v, "kpi_commits", "arrow.triangle.branch", "COMMITS", "${st.total_commits}", "on ${repo.status.branch}", p.accent, p)
+        draw_kpi_card(mut v, "kpi_branches", "point.3.connected.trianglepath.dotted", "BRANCHES", "${st.branch_count}", "local refs", p.pull_ink, p)
+        draw_kpi_card(mut v, "kpi_files", "doc.on.doc", "TRACKED FILES", "${st.tracked_files}", "in index", p.push_ink, p)
+        draw_kpi_card(mut v, "kpi_size", "internaldrive", "REPO SIZE", disk_txt, "${labels.local} disk", p.text_secondary, p)
+    })
+
+    // 2. 14-Day Commit Activity Vertical Bar Chart
+    draw_commit_bar_chart(mut v, st.daily_commits.view_of(), p)
+
+    // 3. Two-column Breakdown: Top Contributors & File Types
+    v.row("git_breakdowns", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+        draw_hbar_card(
+            mut v,
+            "authors_card",
+            "person.2.fill",
+            "TOP CONTRIBUTORS",
+            st.top_authors.view_of(),
+            false,
+            p.push_top,
+            p.push_bot,
+            "No commit history yet.",
+            p,
+        )
+        draw_hbar_card(
+            mut v,
+            "exts_card",
+            "chevron.left.forwardslash.chevron.right",
+            "FILES BY EXTENSION",
+            st.top_extensions.view_of(),
+            false,
+            p.pull_top,
+            p.pull_bot,
+            "No tracked files yet.",
+            p,
+        )
+    })
+
+    // 4. Session Sync Activity Card (when any pulls/pushes occurred this session)
+    if st.total_pulls > 0u64 || st.total_pushes > 0u64 {
+        draw_session_history_card(mut v, st, labels, p)
+    }
+}
+
+priv fn draw_rsync_stats_body(mut v: ui.View<Msg>, repo: RepoRuntime, labels: MachineLabels, p: Palette) {
+    let st = repo.status.stats
+    let disk_txt = if st.disk_bytes > 0u64 { format_bytes(st.disk_bytes) } else { "—" }
+    let xfer_txt = if st.last_transferred_bytes > 0u64 { format_bytes(st.last_transferred_bytes) } else { "—" }
+    let runs_txt = "${st.total_pulls}↓ · ${st.total_pushes}↑"
+    let mode_sub = if repo.config.delete_extra { "mirror (--delete)" } else { "additive sync" }
+
+    // 1. 4-Tile KPI Strip
+    v.row("rs_kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        draw_kpi_card(mut v, "kpi_files", "doc.on.doc.fill", "FILES", "${st.tracked_files}", "${repo.status.local_file_count} top-level", p.accent, p)
+        draw_kpi_card(mut v, "kpi_size", "externaldrive.fill", "FOLDER SIZE", disk_txt, "${labels.local} disk", p.pull_ink, p)
+        draw_kpi_card(mut v, "kpi_xfer", "arrow.up.arrow.down.circle.fill", "LAST TRANSFER", xfer_txt, mode_sub, p.push_ink, p)
+        draw_kpi_card(mut v, "kpi_runs", "clock.arrow.circlepath", "SESSION RUNS", runs_txt, "pull · push", p.warn_ink, p)
+    })
+
+    // 2. Last Sync / Dry-Run Change Breakdown Stacked Bar Chart
+    draw_rsync_change_chart(mut v, st, repo.status.preview_label, p)
+
+    // 3. Two-column Breakdown: Largest Subfolders & File Extensions
+    v.row("rs_breakdowns", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+        draw_hbar_card(
+            mut v,
+            "subdirs_card",
+            "folder.fill",
+            "LARGEST ITEMS ON DISK",
+            st.top_subdirs.view_of(),
+            true,
+            p.push_top,
+            p.push_bot,
+            "Folder is empty.",
+            p,
+        )
+        draw_hbar_card(
+            mut v,
+            "rs_exts_card",
+            "doc.text.fill",
+            "FILES BY EXTENSION",
+            st.top_extensions.view_of(),
+            false,
+            p.pull_top,
+            p.pull_bot,
+            "No files found.",
+            p,
+        )
+    })
+
+    // 4. Session Sync History
+    if st.total_pulls > 0u64 || st.total_pushes > 0u64 {
+        draw_session_history_card(mut v, st, labels, p)
+    }
+}
+
+priv fn draw_kpi_card(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    label: str,
+    value: str,
+    sub: str,
+    tint: ui.Color,
+    p: Palette,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(p.border)
+        corners: .Squircle
+        radius: 11.0
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+        v.row("hdr", ui.Box { h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+            draw_symbol(mut v, "ico", symbol, 12.5, 11.0, 1u8, tint)
+            draw_section_label(mut v, "lbl", label, p)
+        })
+        let val_st = v.style(ui.Style {
+            font: ui.Font.sized(19.0, ui.FACE_BOLD)
+            color: .Some(p.text)
+            text_trim: .Cap
+        })
+        v.text("val", value, val_st)
+        let sub_st = v.style(ui.Style {
+            font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+            color: .Some(p.text_muted)
+            text_trim: .Cap
+        })
+        v.text("sub", ui.tokens.fit(sub, 18u64, .Right), sub_st)
+    })
+}
+
+priv fn draw_commit_bar_chart(mut v: ui.View<Msg>, daily: [u64], p: Palette) {
+    let total_14d: u64 = 0u64
+    let peak: u64 = 0u64
+    for c in daily {
+        total_14d += c
+        if c > peak { peak = c }
+    }
+
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(p.border)
+        corners: .Squircle
+        radius: 12.0
+        pad: ui.Insets.xy(14.0, 12.0)
+    })
+
+    v.col("commit_chart_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        v.row("cc_hdr", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }, |mut v| {
+            v.row("cc_l", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                draw_symbol(mut v, "ico", "chart.bar.fill", 13.0, 11.5, 1u8, p.accent)
+                draw_section_label(mut v, "lbl", "COMMIT ACTIVITY · LAST 14 DAYS", p)
+            })
+            v.row("cc_r", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                draw_status_badge(mut v, "tot", "$total_14d commit(s)", p.accent_soft, p.accent, false)
+                if peak > 0u64 {
+                    let pk_st = v.style(ui.Style {
+                        font: ui.Font.sized(10.5, ui.FACE_MONO)
+                        color: .Some(p.text_muted)
+                        text_trim: .Cap
+                    })
+                    v.text("pk", "Peak $peak/day", pk_st)
+                }
+            })
+        })
+
+        let days_n = if daily.len() > 0u64 { daily.len() } else { 14u64 }
+        let max_h: f32 = 76.0
+        let plot_st = v.style(ui.Style {
+            bg: .Some(p.card_elevated)
+            border_w: 1.0
+            border: .Some(p.border_subtle)
+            corners: .Squircle
+            radius: 9.0
+            pad: ui.Insets { left: 10.0, top: 12.0, right: 10.0, bottom: 8.0, specified: true }
+        })
+
+        v.col("plot_box", ui.Box { style: plot_st, w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+            v.row("bars_row", ui.Box { w: .Fill, h: .Fixed { pt: max_h + 16.0 }, gap: 5.0, align: .End }, |mut v| {
+                for i in 0u64..days_n {
+                    let val = if i < daily.len() { daily[i] } else { 0u64 }
+                    let is_today = i + 1u64 == days_n
+                    let bar_h: f32 = if peak == 0u64 || val == 0u64 {
+                        4.0
+                    } else {
+                        let ratio = val.to_f32() / peak.to_f32()
+                        let scaled = ratio * max_h
+                        if scaled < 8.0 { 8.0 } else { scaled }
+                    }
+
+                    v.col("d_$i", ui.Box { w: .Fill, h: .Fill, gap: 3.0, align: .Center, justify: .End }, |mut v| {
+                        if val > 0u64 {
+                            let nst = v.style(ui.Style {
+                                font: ui.Font.sized(9.5, ui.FACE_MONO)
+                                color: .Some(if is_today { p.pull_ink } else { p.text_muted })
+                                text_trim: .Cap
+                            })
+                            v.text("v", "$val", nst)
+                        }
+                        let bar_st = if val == 0u64 {
+                            v.style(ui.Style {
+                                bg: .Some(p.surface_inset)
+                                corners: .Squircle
+                                radius: 3.0
+                            })
+                        } else if is_today {
+                            v.style(ui.Style {
+                                bg: .Some(p.pull_top)
+                                gradient: .Some(ui.Gradient { from: p.pull_top, to: p.pull_bot, vertical: true, rim_alpha: 0.2 })
+                                corners: .Squircle
+                                radius: 4.0
+                            })
+                        } else {
+                            v.style(ui.Style {
+                                bg: .Some(p.push_top)
+                                gradient: .Some(ui.Gradient { from: p.push_top, to: p.push_bot, vertical: true, rim_alpha: 0.18 })
+                                corners: .Squircle
+                                radius: 4.0
+                            })
+                        }
+                        v.rect("b", ui.Box { style: bar_st, w: .Fill, h: .Fixed { pt: bar_h } })
+                    })
+                }
+            })
+
+            draw_hairline(mut v, "axis_line", p)
+
+            v.row("axis_lbls", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }, |mut v| {
+                let ax_st = v.style(ui.Style {
+                    font: ui.Font.sized(10.0, ui.FACE_MONO)
+                    color: .Some(p.text_muted)
+                    text_trim: .Cap
+                })
+                v.text("a0", "14d ago", ax_st)
+                v.text("a1", "7d ago", ax_st)
+                let today_st = v.style(ui.Style {
+                    font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD)
+                    color: .Some(p.pull_ink)
+                    text_trim: .Cap
+                })
+                v.text("a2", "Today", today_st)
+            })
+        })
+    })
+}
+
+priv fn draw_rsync_change_chart(mut v: ui.View<Msg>, st: RepoStats, preview_label: str, p: Palette) {
+    let total = st.last_added + st.last_updated + st.last_deleted
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(p.border)
+        corners: .Squircle
+        radius: 12.0
+        pad: ui.Insets.xy(14.0, 12.0)
+    })
+
+    v.col("rs_chg_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        v.row("hdr", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }, |mut v| {
+            v.row("l", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                draw_symbol(mut v, "ico", "chart.bar.xaxis", 13.0, 11.5, 1u8, p.accent)
+                let title = if preview_label.is_empty() { "LAST TRANSFER BREAKDOWN" } else { "LAST PREVIEW / TRANSFER BREAKDOWN" }
+                draw_section_label(mut v, "lbl", title, p)
+            })
+            if total > 0u64 {
+                draw_status_badge(mut v, "tot", "$total item(s)", p.accent_soft, p.accent, false)
+            }
+        })
+
+        if total == 0u64 {
+            let est = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p.text_muted) })
+            v.text("empty", "Run Preview Pull, Preview Push, or a sync to see added / updated / deleted breakdown here.", est)
+        } else {
+            // Stacked proportional horizontal bar (3 colored segments)
+            let bar_track = v.style(ui.Style {
+                bg: .Some(p.surface_inset)
+                corners: .Capsule
+                clip_children: true
+            })
+            let bar_w: f32 = 560.0
+            let add_w = (st.last_added.to_f32() / total.to_f32()) * bar_w
+            let upd_w = (st.last_updated.to_f32() / total.to_f32()) * bar_w
+            let del_w = (st.last_deleted.to_f32() / total.to_f32()) * bar_w
+
+            v.row("stack_bar", ui.Box { style: bar_track, w: .Fill, h: .Fixed { pt: 12.0 }, gap: 2.0 }, |mut v| {
+                if st.last_added > 0u64 {
+                    let s_add = v.style(ui.Style { bg: .Some(p.pull_top) })
+                    v.rect("seg_add", ui.Box { style: s_add, w: .Fixed { pt: if add_w < 8.0 { 8.0 } else { add_w } }, h: .Fill })
+                }
+                if st.last_updated > 0u64 {
+                    let s_upd = v.style(ui.Style { bg: .Some(p.push_top) })
+                    v.rect("seg_upd", ui.Box { style: s_upd, w: .Fixed { pt: if upd_w < 8.0 { 8.0 } else { upd_w } }, h: .Fill })
+                }
+                if st.last_deleted > 0u64 {
+                    let s_del = v.style(ui.Style { bg: .Some(p.danger_top) })
+                    v.rect("seg_del", ui.Box { style: s_del, w: .Fixed { pt: if del_w < 8.0 { 8.0 } else { del_w } }, h: .Fill })
+                }
+            })
+
+            v.row("legend", ui.Box { h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                draw_status_badge(mut v, "lg_add", "+ ${st.last_added} added", p.pull_soft, p.pull_ink, true)
+                draw_status_badge(mut v, "lg_upd", "~ ${st.last_updated} updated", p.push_soft, p.push_ink, true)
+                draw_status_badge(mut v, "lg_del", "- ${st.last_deleted} deleted", p.danger_soft, p.danger_ink, true)
+            })
+        }
+    })
+}
+
+priv fn draw_hbar_card(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    title: str,
+    items: [NamedCount],
+    as_bytes: bool,
+    bar_top: ui.Color,
+    bar_bot: ui.Color,
+    empty_msg: str,
+    p: Palette,
+) {
+    let max_val: u64 = 0u64
+    let sum_val: u64 = 0u64
+    for it in items {
+        sum_val += it.count
+        if it.count > max_val { max_val = it.count }
+    }
+
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(p.border)
+        corners: .Squircle
+        radius: 12.0
+        pad: ui.Insets.xy(14.0, 12.0)
+    })
+
+    v.col(key, ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 9.0 }, |mut v| {
+        v.row("hdr", ui.Box { h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            draw_symbol(mut v, "ico", symbol, 12.5, 11.0, 1u8, p.text_muted)
+            draw_section_label(mut v, "lbl", title, p)
+        })
+
+        if items.is_empty() {
+            let est = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p.text_muted) })
+            v.text("empty", empty_msg, est)
+            return
+        }
+
+        v.col("rows", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }, |mut v| {
+            for i in 0u64..items.len() {
+                let it = items[i]
+                let pct: u64 = if sum_val > 0u64 { (it.count * 100u64) / sum_val } else { 0u64 }
+                let fill_w: f32 = if max_val > 0u64 {
+                    let w = (it.count.to_f32() / max_val.to_f32()) * 170.0
+                    if w < 6.0 { 6.0 } else { w }
+                } else {
+                    6.0
+                }
+                let val_txt = if as_bytes { format_bytes(it.count) } else { "${it.count} (${pct}%)" }
+
+                v.col("r_$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                    v.row("top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }, |mut v| {
+                        let lst = v.style(ui.Style {
+                            font: ui.Font.sized(11.5, ui.FACE_MONO)
+                            color: .Some(p.text)
+                            text_trim: .Cap
+                        })
+                        v.text("k", ui.tokens.fit(it.label, 18u64, .Right), lst)
+                        let vst = v.style(ui.Style {
+                            font: ui.Font.sized(11.0, ui.FACE_MONO)
+                            color: .Some(p.text_muted)
+                            text_trim: .Cap
+                        })
+                        v.text("v", val_txt, vst)
+                    })
+                    let track_st = v.style(ui.Style {
+                        bg: .Some(p.surface_inset)
+                        corners: .Capsule
+                        clip_children: true
+                    })
+                    v.row("trk", ui.Box { style: track_st, w: .Fill, h: .Fixed { pt: 6.0 } }, |mut v| {
+                        let fill_st = v.style(ui.Style {
+                            bg: .Some(bar_top)
+                            gradient: .Some(ui.Gradient { from: bar_top, to: bar_bot, vertical: false, rim_alpha: 0.15 })
+                            corners: .Capsule
+                        })
+                        v.rect("fill", ui.Box { style: fill_st, w: .Fixed { pt: fill_w }, h: .Fill })
+                    })
+                })
+            }
+        })
+    })
+}
+
+priv fn draw_session_history_card(mut v: ui.View<Msg>, st: RepoStats, labels: MachineLabels, p: Palette) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(p.border)
+        corners: .Squircle
+        radius: 12.0
+        pad: ui.Insets.xy(14.0, 12.0)
+    })
+
+    v.col("hist_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 9.0 }, |mut v| {
+        v.row("hdr", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }, |mut v| {
+            v.row("l", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                draw_symbol(mut v, "ico", "clock.arrow.circlepath", 12.5, 11.0, 1u8, p.text_muted)
+                draw_section_label(mut v, "lbl", "SESSION SYNC HISTORY", p)
+            })
+            v.row("r", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }, |mut v| {
+                draw_status_badge(mut v, "pl", "↓ ${st.total_pulls} Pull (${labels.remote}→${labels.local})", p.pull_soft, p.pull_ink, false)
+                draw_status_badge(mut v, "ps", "↑ ${st.total_pushes} Push (${labels.local}→${labels.remote})", p.push_soft, p.push_ink, false)
+            })
+        })
+
+        if !st.history.is_empty() {
+            v.row("hist_pills", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+                for i in 0u64..st.history.len() {
+                    let h = st.history[i]
+                    let arrow = if h.direction == "pull" { "↓" } else { "↑" }
+                    let bg = if !h.ok {
+                        p.danger_soft
+                    } else if h.direction == "pull" {
+                        p.pull_soft
+                    } else {
+                        p.push_soft
+                    }
+                    let ink = if !h.ok {
+                        p.danger_ink
+                    } else if h.direction == "pull" {
+                        p.pull_ink
+                    } else {
+                        p.push_ink
+                    }
+                    let detail = if h.bytes > 0u64 {
+                        "$arrow ${format_bytes(h.bytes)}"
+                    } else if h.items > 0u64 {
+                        "$arrow ${h.items}x"
+                    } else if h.ok {
+                        "$arrow ok"
+                    } else {
+                        "$arrow err"
+                    }
+                    draw_status_badge(mut v, "h_$i", detail, bg, ink, false)
+                }
+            })
+        }
+    })
+}

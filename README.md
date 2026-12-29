@@ -39,6 +39,7 @@ cd ~/syncer && git pull && ./scripts/build-app.sh && rm -rf ~/Applications/Synce
   - **Diverged Branches Card:** Displays common ancestor and side-by-side local-only vs remote-only commits with safe one-click **Backup & Use Remote** (creates a `backup-local-*` branch first), **Discard & Use Remote** (with explicit confirmation), **Rebase**, and **Merge** (auto-aborting on conflicts).
 - **Customizable Machine Names** — Defaults to neutral **Local / Remote** labels and lets you rename this machine and your default remote machine (plus optional per-entry remote names like `Linux`, `Workstation`, `Mac Studio`, or `GPU Box`) directly in the app.
 - **Standalone Folder Sync (`rsync` over SSH)** — Sync datasets, model weights, media, or backups right alongside Git repos over the same SSH session, with **Dry-Run Preview** (`--dry-run --itemize-changes`), custom exclude patterns, and opt-in mirror delete (`--delete`).
+- **Git & `rsync` Stats & Charts** — Dedicated **Stats** tab showing KPI cards (commits, branches, tracked files, disk size), a 14-day Commit Activity bar chart, Top Contributors & File Extension breakdowns for Git repos, and Transfer Size, stacked Added/Updated/Deleted breakdown bar, Largest Items on Disk, and Session Sync History for `rsync` folders.
 - **Native macOS Experience** — Metal-rendered UI with SF Symbols, high-contrast **Light & Dark themes**, sidebar drag-and-drop reordering, native folder picker, Reveal in Finder, desktop notifications, Dock badge while syncing, and custom macOS Dock icon.
 - **Hardened Security**
   - Uses SSH keys / `ssh-agent` first; falls back to an in-app password prompt (auto-revealing the main window if triggered from the background) with optional **macOS Keychain** storage.
@@ -57,6 +58,12 @@ cd ~/syncer && git pull && ./scripts/build-app.sh && rm -rf ~/Applications/Synce
 
 <p align="center">
   <img src="docs/screenshot-light.png" alt="Syncer — High-contrast Light Mode view" width="900" />
+</p>
+
+### Git & `rsync` Stats & Charts
+
+<p align="center">
+  <img src="docs/screenshot-stats.png" alt="Syncer — Git & rsync Stats tab with 14-day Commit Activity bar chart" width="900" />
 </p>
 
 ### Folder Sync (`rsync`) & Dry-Run Preview

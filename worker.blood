@@ -1012,6 +1012,12 @@ priv fn handle_rsync(
     }
 
     let change_n = items.len()
+    let (added_n, updated_n, deleted_n) = count_rsync_change_kinds(items.view_of())
+    let xfer_bytes = parse_rsync_stats_bytes(res.stdout)
+    post.stats.last_added = added_n
+    post.stats.last_updated = updated_n
+    post.stats.last_deleted = deleted_n
+    post.stats.last_transferred_bytes = xfer_bytes
     if dry_run {
         post.preview_items = move items
         post.preview_label = if pull { "Pull preview (${labels.remote} → ${labels.local})" } else { "Push preview (${labels.local} → ${labels.remote})" }
@@ -1033,6 +1039,9 @@ priv fn handle_rsync(
         "Pulled $change_n item(s) into $name"
     } else {
         "Pushed $change_n item(s) from $name"
+    }
+    if xfer_bytes > 0u64 {
+        emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Info, text: "Transferred: ${format_bytes(xfer_bytes)} (+$added_n ~$updated_n -$deleted_n)" })
     }
     emit(res_sink, .RepoLog { repo_id: repo_id.clone(), level: .Ok, text: "$summary (${post.head_short})" })
     emit(res_sink, .RepoOpFinished {
