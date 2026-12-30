@@ -7,13 +7,13 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     let cmd_only = ui.Mods { cmd: true, shift: false, opt: false, ctrl: false }
     let cmd_shift = ui.Mods { cmd: true, shift: true, opt: false, ctrl: false }
     let cmd_opt = ui.Mods { cmd: true, shift: false, opt: true, ctrl: false }
-    v.key(.Char { ch: 'r' }, cmd_only, Msg.RefreshSelected)
-    v.key(.Char { ch: 'r' }, cmd_shift, Msg.RefreshAll)
-    v.key(.Down, cmd_only, Msg.PullSelected)
-    v.key(.Up, cmd_only, Msg.PushSelected)
-    v.key(.Up, cmd_opt, Msg.MoveSelectedUp)
-    v.key(.Down, cmd_opt, Msg.MoveSelectedDown)
-    v.key(.Char { ch: 'n' }, cmd_only, Msg.OpenAddRepo)
+    v.key(.Char { ch: 'r' }, cmd_only, .RefreshSelected)
+    v.key(.Char { ch: 'r' }, cmd_shift, .RefreshAll)
+    v.key(.Down, cmd_only, .PullSelected)
+    v.key(.Up, cmd_only, .PushSelected)
+    v.key(.Up, cmd_opt, .MoveSelectedUp)
+    v.key(.Down, cmd_opt, .MoveSelectedDown)
+    v.key(.Char { ch: 'n' }, cmd_only, .OpenAddRepo)
 
     let root_st = v.style(ui.Style { bg: .Some(p.canvas) })
     v.stack("app_root", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
@@ -39,52 +39,52 @@ pub fn draw_window(win: WinId, s: AppState, mut v: ui.View<Msg>) {
 
 pub fn declare_shell(s: AppState, mut sh: ui.app.Shell<WinId, Msg>) {
     let main_spec = ui.app.WindowSpec {
-        kind: ui.app.WindowKind.Standard {
+        kind: .Standard {
             initial_size: ui.Size { w: 980.0, h: 660.0 }
             initial_origin: .None
             min: .Some(ui.Size { w: 820.0, h: 520.0 })
-            toolbar: ui.app.Toolbar.Unified { sidebar_w: 272.0 }
-            close: ui.app.ClosePolicy.Ask
+            toolbar: .Unified { sidebar_w: 272.0 }
+            close: .Ask
             visible: s.main_window_visible
             tabbed: false
         }
         theme: s.theme
-        motion: ui.MotionPref.Full
+        motion: .Full
         screen_share_private: false
         capacity: 0u64
     }
-    sh.window_with(WinId.Main, "Syncer", main_spec)
-    sh.on_close(Msg.MainWindowCloseRequested)
+    sh.window_with(.Main, "Syncer", main_spec)
+    sh.on_close(.MainWindowCloseRequested)
 
     let tray_spec = ui.app.WindowSpec {
-        kind: ui.app.WindowKind.OverlayHud {
+        kind: .OverlayHud {
             size: s.tray_panel_size()
             origin: s.tray_anchor
             ignores_mouse: false
-            level: ui.WindowLevel.Status
-            close: ui.app.ClosePolicy.Hide
+            level: .Status
+            close: .Hide
             visible: s.tray_panel_open
         }
         theme: s.theme
-        motion: ui.MotionPref.Full
+        motion: .Full
         screen_share_private: false
         capacity: 0u64
     }
-    sh.window_with(WinId.TrayPanel, "Syncer Menu", tray_spec)
+    sh.window_with(.TrayPanel, "Syncer Menu", tray_spec)
 
-    sh.on_quit(Msg.QuitCleanup)
+    sh.on_quit(.QuitCleanup)
 
     if !s.started {
-        sh.every("startup", std.time.millis(10i64), Msg.Init)
+        sh.every("startup", std.time.millis(10i64), .Init)
     }
     if s.tray_fd >= 0i32 {
-        sh.fd(s.tray_fd, Msg.PollTray)
+        sh.fd(s.tray_fd, .PollTray)
     }
     if s.any_busy() {
-        sh.every("worker_poll", std.time.millis(50i64), Msg.PollWorker)
+        sh.every("worker_poll", std.time.millis(50i64), .PollWorker)
     }
     if !s.toasts.is_empty() {
-        sh.every("toast_tick", std.time.millis(250i64), Msg.TickToasts)
+        sh.every("toast_tick", std.time.millis(250i64), .TickToasts)
     }
 }
 
@@ -167,7 +167,7 @@ pub fn update_app(
         }
         .ToggleRunInBackground => {
             s.run_in_background = !s.run_in_background
-            persist_config_quiet(s)
+            persist_config_quiet(mut s)
             if !s.run_in_background && !s.main_window_visible {
                 s.main_window_visible = true
                 TrayHost.activate_app()
@@ -175,15 +175,15 @@ pub fn update_app(
         }
         .TrayToggleRepo { id } => {
             s.tray_toggle_repo(id)
-            persist_config_quiet(s)
+            persist_config_quiet(mut s)
         }
         .TraySelectAll => {
             s.tray_select_all()
-            persist_config_quiet(s)
+            persist_config_quiet(mut s)
         }
         .TraySelectNone => {
             s.tray_select_none()
-            persist_config_quiet(s)
+            persist_config_quiet(mut s)
         }
         .PullTraySelected => {
             let count = s.repos.len()
@@ -223,14 +223,14 @@ pub fn update_app(
         .MoveSelectedUp => {
             if s.selected_index() is .Some(ix) {
                 if ix > 0u64 && reorder_repos(mut s.repos, ix, ix - 1u64) {
-                    persist_config_quiet(s)
+                    persist_config_quiet(mut s)
                 }
             }
         }
         .MoveSelectedDown => {
             if s.selected_index() is .Some(ix) {
                 if ix + 1u64 < s.repos.len() && reorder_repos(mut s.repos, ix, ix + 1u64) {
-                    persist_config_quiet(s)
+                    persist_config_quiet(mut s)
                 }
             }
         }
@@ -253,7 +253,7 @@ pub fn update_app(
         .RepoDragEnd => {
             if s.drag_active && s.drag_from_ix != s.drag_target_ix {
                 if reorder_repos(mut s.repos, s.drag_from_ix, s.drag_target_ix) {
-                    persist_config_quiet(s)
+                    persist_config_quiet(mut s)
                 }
             }
             s.drag_repo_id = ""
@@ -388,11 +388,11 @@ pub fn update_app(
         }
         .ToggleTheme => {
             s.theme = if s.theme is .Dark { .Light } else { .Dark }
-            persist_config_quiet(s)
+            persist_config_quiet(mut s)
         }
         .ToggleNotifications => {
             s.desktop_notifications = !s.desktop_notifications
-            persist_config_quiet(s)
+            persist_config_quiet(mut s)
         }
         .DismissToast { id } => {
             let _ = s.toasts.dismiss(id)
@@ -510,7 +510,7 @@ pub fn update_app(
             s.local_name = if l_raw.is_empty() { "Local" } else { l_raw }
             s.remote_name = if r_raw.is_empty() { "Remote" } else { r_raw }
             s.machine_names_dialog.open = false
-            persist_config_quiet(s)
+            persist_config_quiet(mut s)
             let _ = s.toasts.push(.Success, "Machine names updated", "${s.local_label()} ↔ ${s.default_remote_label()}", 3000u32, true)
         }
         .RequestDeleteRepo => {
@@ -529,7 +529,7 @@ pub fn update_app(
             }
             s.confirm_delete = false
             s.repo_form.mode = .Closed
-            persist_config_quiet(s)
+            persist_config_quiet(mut s)
             let _ = s.toasts.push(.Info, "Repository removed", "Removed from Syncer list", 3000u32, true)
         }
         .AuthPassChange { change } => {
@@ -600,7 +600,7 @@ priv fn perform_quit(
     TrayHost.remove()
     s.tray_fd = -1i32
     let _ = req_sink.try_send(.Shutdown)
-    let _ = try ui.desktop.set_dock_badge(.None)
+    let _ = try_set_dock_badge(.None)
     cmds.quit()
 }
 
@@ -774,7 +774,7 @@ priv fn handle_save_repo_form(mut s: AppState, req_sink: std.sync.Sink<WorkerReq
             s.sync_hosts_from_repos()
             s.repo_form.mode = .Closed
             s.repo_form.error = ""
-            persist_config_quiet(s)
+            persist_config_quiet(mut s)
             if s.find_repo_index(id) is .Some(ix) {
                 queue_refresh_index(mut s, ix, req_sink)
             }
@@ -794,7 +794,7 @@ priv fn handle_save_repo_form(mut s: AppState, req_sink: std.sync.Sink<WorkerReq
                 s.sync_hosts_from_repos()
                 s.repo_form.mode = .Closed
                 s.repo_form.error = ""
-                persist_config_quiet(s)
+                persist_config_quiet(mut s)
                 queue_refresh_index(mut s, ix, req_sink)
                 let _ = s.toasts.push(.Success, "Saved $name", "Configuration updated", 3000u32, true)
             }
@@ -822,7 +822,9 @@ priv fn drain_worker_events(
                     if s.auth_dialog.open && s.auth_dialog.host == host {
                         if s.auth_dialog.save_keychain && !s.auth_dialog.pending_keychain_pw.is_empty() {
                             let secret = std.bytes.of_str(s.auth_dialog.pending_keychain_pw)
-                            let _ = try ui.desktop.CredentialHost.set(KEYCHAIN_SERVICE, host, secret.view_of())
+                            if (try ui.desktop.CredentialHost.set(KEYCHAIN_SERVICE, host, secret.view_of())) is .Err(ce) {
+                                let _ = s.toasts.push(.Warning, "Keychain unavailable", "Connected, but could not save password (${std.text.show(ce)}).", 3500u32, true)
+                            }
                         }
                         s.auth_dialog = AuthDialog {}
                     }
@@ -1065,7 +1067,7 @@ priv fn drain_worker_events(
 
                     if s.desktop_notifications {
                         let title = if ok { "Syncer" } else { "Syncer — Sync Failed" }
-                        let _ = try ui.desktop.notify(ui.desktop.Notification {
+                        let _ = try_send_notification(ui.desktop.Notification {
                             title
                             body: if error.is_empty() { summary } else { error }
                             subtitle: .Some(s.repos[ix].config.name.clone())
@@ -1095,8 +1097,18 @@ priv fn push_sync_history(mut hist: Vec<SyncHistoryEntry>, move entry: SyncHisto
     hist.push(move entry)
 }
 
-priv fn persist_config_quiet(s: AppState) needs { std.sys.Fs, SecHost } {
-    let _ = try save_config(s.home, s.to_config())
+priv fn persist_config_quiet(mut s: AppState) needs { std.sys.Fs, SecHost } {
+    if (try save_config(s.home, s.to_config())) is .Err(e) {
+        let _ = s.toasts.push(.Warning, "Could not save config", "${e.path}: ${e.kind.message()}", 4000u32, true)
+    }
+}
+
+priv fn try_set_dock_badge(badge: Option<str>) -> bool needs { ui.desktop.Host } {
+    (try ui.desktop.set_dock_badge(badge)).is_ok()
+}
+
+priv fn try_send_notification(n: ui.desktop.Notification) -> bool needs { ui.desktop.Host } {
+    (try ui.desktop.notify(n)).is_ok()
 }
 
 priv fn update_dock_badge(s: AppState) needs { ui.desktop.Host } {
@@ -1111,7 +1123,7 @@ priv fn update_dock_badge(s: AppState) needs { ui.desktop.Host } {
     } else {
         .None
     }
-    let _ = try ui.desktop.set_dock_badge(badge)
+    let _ = try_set_dock_badge(badge)
 }
 
 priv fn update_tray_status(s: AppState) needs { TrayHost } {

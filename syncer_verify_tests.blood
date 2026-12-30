@@ -859,7 +859,7 @@ test "headless UI renders active drag drop indicator cleanly" {
     let shell = ui.FakeShell {}
     let text = ui.OutlineText {}
     let k = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
-    assert !(k is ui.engine.FrameKind.Idle)
+    assert !(k is .Idle)
 }
 
 test "verify: normalize_dir_slash is idempotent and ends with single slash" {
@@ -883,7 +883,9 @@ test "verify: build_rsync_args enforces -- separator and --exclude= prefix" {
         let ex1 = t.ascii(16u64)
         let del = t.bool()
         let dry = t.bool()
-        let args = build_rsync_args(.Some("ssh -o ControlMaster=no"), [ex1.clone()], del, dry, "/src/", "/dst/")
+        let del_pol = if del { RsyncDeletePolicy.DeleteExtra } else { RsyncDeletePolicy.KeepExtra }
+        let rs_mode = if dry { RsyncMode.DryRun } else { RsyncMode.Transfer }
+        let args = build_rsync_args(.Some("ssh -o ControlMaster=no"), [ex1.clone()], del_pol, rs_mode, "/src/", "/dst/")
         let n = args.len()
         if n < 5u64 { return false }
         // Last three elements must ALWAYS be "--", src, dst
@@ -917,7 +919,7 @@ test "rsync: real local dry-run, excludes, transfer, and --delete mirror" {
         std.sys.Fs.write("$dst_dir/stale.txt", std.bytes.of_str("old file\n"))?
 
         // 1. Dry-run preview does not write or delete anything
-        let dry_args = build_rsync_args(.None, ["*.tmp"], true, true, normalize_dir_slash(src_dir), normalize_dir_slash(dst_dir))
+        let dry_args = build_rsync_args(.None, ["*.tmp"], .DeleteExtra, .DryRun, normalize_dir_slash(src_dir), normalize_dir_slash(dst_dir))
         let dry_res = run_cmd("rsync", dry_args.view_of(), "", 15u64, .None)
         assert dry_res.ok
         let preview = parse_rsync_itemized_lines(dry_res.stdout)
@@ -925,16 +927,16 @@ test "rsync: real local dry-run, excludes, transfer, and --delete mirror" {
         assert !(std.sys.Fs.exists("$dst_dir/keep.txt")?)
         assert std.sys.Fs.exists("$dst_dir/stale.txt")?
 
-        // 2. Real additive sync (delete_extra = false): copies keep.txt, skips *.tmp, keeps stale.txt
-        let add_args = build_rsync_args(.None, ["*.tmp"], false, false, normalize_dir_slash(src_dir), normalize_dir_slash(dst_dir))
+        // 2. Real additive sync (KeepExtra): copies keep.txt, skips *.tmp, keeps stale.txt
+        let add_args = build_rsync_args(.None, ["*.tmp"], .KeepExtra, .Transfer, normalize_dir_slash(src_dir), normalize_dir_slash(dst_dir))
         let add_res = run_cmd("rsync", add_args.view_of(), "", 15u64, .None)
         assert add_res.ok
         assert std.sys.Fs.exists("$dst_dir/keep.txt")?
         assert !(std.sys.Fs.exists("$dst_dir/ignore.tmp")?)
         assert std.sys.Fs.exists("$dst_dir/stale.txt")?
 
-        // 3. Mirror sync (delete_extra = true): removes stale.txt
-        let mir_args = build_rsync_args(.None, ["*.tmp"], true, false, normalize_dir_slash(src_dir), normalize_dir_slash(dst_dir))
+        // 3. Mirror sync (DeleteExtra): removes stale.txt
+        let mir_args = build_rsync_args(.None, ["*.tmp"], .DeleteExtra, .Transfer, normalize_dir_slash(src_dir), normalize_dir_slash(dst_dir))
         let mir_res = run_cmd("rsync", mir_args.view_of(), "", 15u64, .None)
         assert mir_res.ok
         assert std.sys.Fs.exists("$dst_dir/keep.txt")?
@@ -982,7 +984,7 @@ test "headless UI renders rsync folder entry, dry-run preview, and rsync drawer"
     let shell = ui.FakeShell {}
     let text = ui.OutlineText {}
     let k = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
-    assert !(k is ui.engine.FrameKind.Idle)
+    assert !(k is .Idle)
 }
 
 test "regression: PullAll across 3 repos retries all repos after single Keychain auth" {
@@ -1043,7 +1045,7 @@ test "regression: PullAll across 3 repos retries all repos after single Keychain
         // Must NOT open password dialog (Keychain handled it) and must queue ONLY 1 ConnectHost
         assert !s.auth_dialog.open
         assert s.pending_retries.len() == 3u64
-        assert req_ch.try_recv() is .Ok(.ConnectHost { .. })
+        assert req_ch.try_recv() is .Ok(.ConnectHost)
         assert req_ch.try_recv() is .Err(_)
 
         // 3. Worker finishes Keychain ConnectHost -> ALL 3 repos must be re-queued!
@@ -1229,17 +1231,17 @@ test "ui smoke: Light Mode main view and Dark/Light taskbar popover render clean
     let shell = ui.FakeShell {}
     let text = ui.OutlineText {}
     let k1 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
-    assert !(k1 is ui.engine.FrameKind.Idle)
+    assert !(k1 is .Idle)
 
     let sz = s.tray_panel_size()
     let tray_scene = ui.Scene.new<Msg>(sz.w, sz.h)
     let k2 = tray_scene.step_outline_with(s, mut shell, text, |st, mut v| draw_tray_panel(st, mut v))
-    assert !(k2 is ui.engine.FrameKind.Idle)
+    assert !(k2 is .Idle)
 
     s.theme = .Dark
     tray_scene.invalidate()
     let k3 = tray_scene.step_outline_with(s, mut shell, text, |st, mut v| draw_tray_panel(st, mut v))
-    assert !(k3 is ui.engine.FrameKind.Idle)
+    assert !(k3 is .Idle)
 }
 
 test "verify: taskbar selection persists across config save and reload" {
@@ -1303,14 +1305,14 @@ test "verify: taskbar selection persists across config save and reload" {
 }
 
 test "verify: MCP catalog exposes exact 6-tool read/sync surface with zero config-edit tools" {
-    let cat_rw = build_mcp_catalog(McpServerOpts { read_only: false })?
+    let cat_rw = build_mcp_catalog(McpServerConfig { read_only: false })?
     let rw_names: Vec<str> = []
     for t in cat_rw.tools() {
         rw_names.push(t.name.clone())
     }
     assert rw_names == ["list_entries", "get_status", "preview_sync", "check_ssh", "pull", "push"]
 
-    let cat_ro = build_mcp_catalog(McpServerOpts { read_only: true })?
+    let cat_ro = build_mcp_catalog(McpServerConfig { read_only: true })?
     let ro_names: Vec<str> = []
     for t in cat_ro.tools() {
         ro_names.push(t.name.clone())
@@ -1390,9 +1392,9 @@ test "verify: MCP session handshake, tools, resources, and security guards" {
             pid: std.sys.Process.pid()
             self_exe: ""
             base_env: []
-            opts: McpServerOpts { read_only: false }
+            opts: McpServerConfig { read_only: false }
         }
-        let session = build_mcp_session(McpServerOpts { read_only: false })?
+        let session = build_mcp_session(McpServerConfig { read_only: false })?
 
         // 1. Handshake
         let init_rep = mcp_roundtrip(
@@ -1577,7 +1579,7 @@ test "ui smoke: Diverged Branches card and inline backup-reset confirm render cl
     let shell = ui.FakeShell {}
     let text = ui.OutlineText {}
     let k1 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
-    assert !(k1 is ui.engine.FrameKind.Idle)
+    assert !(k1 is .Idle)
 
     // Render inline Backup & Reset confirm strip in Light Mode
     s.confirm_reset_repo_id = s.repos[0u64].config.id.clone()
@@ -1585,14 +1587,14 @@ test "ui smoke: Diverged Branches card and inline backup-reset confirm render cl
     s.theme = .Light
     scene.invalidate()
     let k2 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
-    assert !(k2 is ui.engine.FrameKind.Idle)
+    assert !(k2 is .Idle)
 
     // Render inline Discard & Reset confirm strip in Dark Mode
     s.confirm_reset_mode = .DiscardReset
     s.theme = .Dark
     scene.invalidate()
     let k3 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
-    assert !(k3 is ui.engine.FrameKind.Idle)
+    assert !(k3 is .Idle)
 }
 
 test "integration: discard_and_reset_to_fetch_head discards commits and edits without backup branch" {
@@ -1702,7 +1704,7 @@ test "verify: customizable global and per-entry machine names persist cleanly" {
         let shell = ui.FakeShell {}
         let text = ui.OutlineText {}
         let k = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
-        assert !(k is ui.engine.FrameKind.Idle)
+        assert !(k is .Idle)
 
         std.sync.Sink.release(move req_sink)
         std.sync.Channel.release(move req_ch)
@@ -1820,11 +1822,11 @@ test "ui smoke: Stats tab renders Git and rsync charts cleanly in Dark and Light
     let shell = ui.FakeShell {}
     let text = ui.OutlineText {}
     let k1 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
-    assert !(k1 is ui.engine.FrameKind.Idle)
+    assert !(k1 is .Idle)
 
     s.selected_id = "r1"
     s.theme = .Light
     scene.invalidate()
     let k2 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
-    assert !(k2 is ui.engine.FrameKind.Idle)
+    assert !(k2 is .Idle)
 }

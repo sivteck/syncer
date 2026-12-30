@@ -217,19 +217,19 @@ pub fn shell_single_quote(s: str) -> str
 
 /// Low-level POSIX security primitives (`mac/sec_mac.c`).
 pub shareable extern service SecSys {
-    @target(os = "macos")
+    @target(os: "macos")
     fn ensure_private_dir(path: [u8]) -> i32 = "syncer_sec_ensure_private_dir"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn write_secret_file(path: [u8], data: [u8]) -> i32 = "syncer_sec_write_secret_file"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn wipe_and_unlink(path: [u8]) -> i32 = "syncer_sec_wipe_and_unlink"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn emit_and_wipe_askpass(path: [u8]) -> i32 = "syncer_sec_emit_and_wipe_askpass"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn remove_empty_dir(path: [u8]) -> i32 = "syncer_sec_remove_empty_dir"
 }
 

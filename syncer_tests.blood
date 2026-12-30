@@ -142,7 +142,7 @@ test "headless UI renders dark, light, drawer, and auth dialog" {
     let shell = ui.FakeShell {}
     let text = ui.OutlineText {}
     let k1 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
-    assert !(k1 is ui.engine.FrameKind.Idle)
+    assert !(k1 is .Idle)
 
     // Switch to light mode + open Add drawer + open Auth dialog
     s.theme = .Light
@@ -154,7 +154,7 @@ test "headless UI renders dark, light, drawer, and auth dialog" {
     let _ = s.toasts.push(.Success, "Pulled alpha", "main", 3000u32, true)
     scene.invalidate()
     let k2 = scene.step_outline_with(s, mut shell, text, |st, mut v| draw_app(st, mut v))
-    assert !(k2 is ui.engine.FrameKind.Idle)
+    assert !(k2 is .Idle)
 }
 
 test "inspect_local_status reads real git repository" {

@@ -29,70 +29,70 @@ pub enum RepoFormMode {
 }
 
 pub struct RepoForm {
-    mode: RepoFormMode = .Closed
-    editing_id: str = ""
-    kind: EntryKind = .Git
-    name_field: ui.TextField = ui.TextField {}
-    host_field: ui.TextField = ui.TextField {}
-    remote_name_field: ui.TextField = ui.TextField {}
-    remote_field: ui.TextField = ui.TextField {}
-    local_field: ui.TextField = ui.TextField {}
-    excludes_field: ui.TextField = ui.TextField {}
-    delete_extra: bool = false
-    error: str = ""
+    pub mode: RepoFormMode = .Closed
+    pub editing_id: str = ""
+    pub kind: EntryKind = .Git
+    pub name_field: ui.TextField = ui.TextField {}
+    pub host_field: ui.TextField = ui.TextField {}
+    pub remote_name_field: ui.TextField = ui.TextField {}
+    pub remote_field: ui.TextField = ui.TextField {}
+    pub local_field: ui.TextField = ui.TextField {}
+    pub excludes_field: ui.TextField = ui.TextField {}
+    pub delete_extra: bool = false
+    pub error: str = ""
 }
 
 pub struct MachineNamesDialog {
-    open: bool = false
-    local_field: ui.TextField = ui.TextField {}
-    remote_field: ui.TextField = ui.TextField {}
+    pub open: bool = false
+    pub local_field: ui.TextField = ui.TextField {}
+    pub remote_field: ui.TextField = ui.TextField {}
 }
 
 pub struct AuthDialog {
-    open: bool = false
-    host: str = ""
-    reason: str = ""
-    password_field: ui.TextField = ui.TextField {}
-    pending_keychain_pw: str = ""
-    save_keychain: bool = true
-    retry_repo_id: str = ""
-    retry_action: PendingAction = .None
-    submitting: bool = false
-    error: str = ""
+    pub open: bool = false
+    pub host: str = ""
+    pub reason: str = ""
+    pub password_field: ui.TextField = ui.TextField {}
+    pub pending_keychain_pw: str = ""
+    pub save_keychain: bool = true
+    pub retry_repo_id: str = ""
+    pub retry_action: PendingAction = .None
+    pub submitting: bool = false
+    pub error: str = ""
 }
 
 pub struct AppState {
-    home: str
-    theme: ui.tokens.Theme = .Dark
-    desktop_notifications: bool = true
-    run_in_background: bool = true
-    local_name: str = "Local"
-    remote_name: str = "Remote"
-    main_window_visible: bool = true
-    tray_panel_open: bool = false
-    tray_anchor: Option<ui.app.Point> = .None
-    tray_checked_ids: Vec<str> = []
-    repos: Vec<RepoRuntime> = []
-    hosts: Vec<HostState> = []
-    selected_id: str = ""
-    active_tab: DetailTab = .Activity
-    repo_form: RepoForm = RepoForm {}
-    machine_names_dialog: MachineNamesDialog = MachineNamesDialog {}
-    auth_dialog: AuthDialog = AuthDialog {}
-    confirm_delete: bool = false
-    confirm_reset_repo_id: str = ""
-    confirm_reset_mode: ResetConfirmMode = .None
-    toasts: ui.kit.ToastQueue = ui.kit.ToastQueue.new()
-    pending_retries: Vec<PendingJob> = []
-    authenticating_hosts: Vec<str> = []
-    drag_repo_id: str = ""
-    drag_from_ix: u64 = 0u64
-    drag_target_ix: u64 = 0u64
-    drag_active: bool = false
-    active_jobs: u64 = 0u64
-    tray_fd: i32 = -1i32
-    started: bool = false
-    quitting: bool = false
+    pub home: str
+    pub theme: ui.tokens.Theme = .Dark
+    pub desktop_notifications: bool = true
+    pub run_in_background: bool = true
+    pub local_name: str = "Local"
+    pub remote_name: str = "Remote"
+    pub main_window_visible: bool = true
+    pub tray_panel_open: bool = false
+    pub tray_anchor: Option<ui.app.Point> = .None
+    pub tray_checked_ids: Vec<str> = []
+    pub repos: Vec<RepoRuntime> = []
+    pub hosts: Vec<HostState> = []
+    pub selected_id: str = ""
+    pub active_tab: DetailTab = .Activity
+    pub repo_form: RepoForm = RepoForm {}
+    pub machine_names_dialog: MachineNamesDialog = MachineNamesDialog {}
+    pub auth_dialog: AuthDialog = AuthDialog {}
+    pub confirm_delete: bool = false
+    pub confirm_reset_repo_id: str = ""
+    pub confirm_reset_mode: ResetConfirmMode = .None
+    pub toasts: ui.kit.ToastQueue = ui.kit.ToastQueue.new()
+    pub pending_retries: Vec<PendingJob> = []
+    pub authenticating_hosts: Vec<str> = []
+    pub drag_repo_id: str = ""
+    pub drag_from_ix: u64 = 0u64
+    pub drag_target_ix: u64 = 0u64
+    pub drag_active: bool = false
+    pub active_jobs: u64 = 0u64
+    pub tray_fd: i32 = -1i32
+    pub started: bool = false
+    pub quitting: bool = false
 }
 
 pub enum Msg {

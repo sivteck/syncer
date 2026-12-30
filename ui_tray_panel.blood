@@ -3,7 +3,7 @@ namespace syncer
 pub fn draw_tray_panel(s: AppState, mut v: ui.View<Msg>) {
     let p = palette(s.theme)
     let none_mods = ui.Mods { cmd: false, shift: false, opt: false, ctrl: false }
-    v.key(.Escape, none_mods, Msg.CloseTrayPanel)
+    v.key(.Escape, none_mods, .CloseTrayPanel)
 
     let outer_st = v.style(ui.Style {
         pad: ui.Insets.all(12.0)
@@ -73,8 +73,8 @@ pub fn draw_tray_panel(s: AppState, mut v: ui.View<Msg>) {
                 })
 
                 v.row("hdr_acts", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }, |mut v| {
-                    draw_ghost_btn(mut v, "tray_refresh", "arrow.clockwise", "", p, s.any_busy(), Msg.RefreshAll)
-                    draw_toolbar_btn(mut v, "tray_open", "macwindow", "Open", p, false, Msg.OpenMainWindow)
+                    draw_ghost_btn(mut v, "tray_refresh", "arrow.clockwise", "", p, s.any_busy(), .RefreshAll)
+                    draw_toolbar_btn(mut v, "tray_open", "macwindow", "Open", p, false, .OpenMainWindow)
                 })
             })
 
@@ -87,14 +87,14 @@ pub fn draw_tray_panel(s: AppState, mut v: ui.View<Msg>) {
                 draw_section_label(mut v, "sel_lbl", "SELECT TO SYNC · $checked_n/$total_n", p)
                 if total_n > 0u64 {
                     v.row("sel_links", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
-                        draw_tray_link(mut v, "sel_all", "All", checked_n == total_n, p, Msg.TraySelectAll)
+                        draw_tray_link(mut v, "sel_all", "All", checked_n == total_n, p, .TraySelectAll)
                         let sep_st = v.style(ui.Style {
                             font: ui.Font.sized(10.5, ui.FACE_REGULAR)
                             color: .Some(p.text_muted)
                             text_trim: .Cap
                         })
                         v.text("sep", "·", sep_st)
-                        draw_tray_link(mut v, "sel_none", "None", checked_n == 0u64, p, Msg.TraySelectNone)
+                        draw_tray_link(mut v, "sel_none", "None", checked_n == 0u64, p, .TraySelectNone)
                     })
                 }
             })
@@ -152,7 +152,7 @@ pub fn draw_tray_panel(s: AppState, mut v: ui.View<Msg>) {
                     p.pull_pressed,
                     p,
                     busy || no_sel,
-                    Msg.PullTraySelected,
+                    .PullTraySelected,
                 )
                 draw_tray_action_btn(
                     mut v,
@@ -165,7 +165,7 @@ pub fn draw_tray_panel(s: AppState, mut v: ui.View<Msg>) {
                     p.push_pressed,
                     p,
                     busy || no_sel,
-                    Msg.PushTraySelected,
+                    .PushTraySelected,
                 )
             })
 
@@ -175,12 +175,12 @@ pub fn draw_tray_panel(s: AppState, mut v: ui.View<Msg>) {
             v.row("tray_footer", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, gap: 4.0 }, |mut v| {
                 let bg_sym = if s.run_in_background { "checkmark.circle.fill" } else { "circle" }
                 let bg_lbl = if s.run_in_background { "Background" } else { "Quit on Close" }
-                draw_tray_bg_pill(mut v, "tray_bg", bg_sym, bg_lbl, s.run_in_background, p, Msg.ToggleRunInBackground)
+                draw_tray_bg_pill(mut v, "tray_bg", bg_sym, bg_lbl, s.run_in_background, p, .ToggleRunInBackground)
 
                 v.row("tray_foot_right", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
                     let theme_sym = if s.theme is .Dark { "sun.max" } else { "moon" }
-                    draw_ghost_btn(mut v, "tray_theme", theme_sym, "", p, false, Msg.ToggleTheme)
-                    draw_ghost_btn(mut v, "tray_quit", "power", "Quit", p, false, Msg.QuitCleanup)
+                    draw_ghost_btn(mut v, "tray_theme", theme_sym, "", p, false, .ToggleTheme)
+                    draw_ghost_btn(mut v, "tray_quit", "power", "Quit", p, false, .QuitCleanup)
                 })
             })
         })
@@ -250,7 +250,7 @@ priv fn draw_tray_repo_row(
     v.row("tr_${rid}", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: 48.0 }, gap: 8.0, align: .Center }, |mut v| {
         // Left clickable area: toggles selection checkbox
         v.row("chk_hit", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }, |mut v| {
-            v.on_click(Msg.TrayToggleRepo { id: rid.clone() })
+            v.on_click(.TrayToggleRepo { id: rid.clone() })
 
             let chk_sym = if checked { "checkmark.square.fill" } else { "square" }
             let chk_col = if checked { p.accent } else { p.text_muted }
@@ -319,7 +319,7 @@ priv fn draw_tray_repo_row(
                     p.pull_soft,
                     p,
                     !repo.can_pull(),
-                    Msg.PullRepoById { id: rid.clone() },
+                    .PullRepoById { id: rid.clone() },
                 )
                 draw_tray_icon_btn(
                     mut v,
@@ -329,7 +329,7 @@ priv fn draw_tray_repo_row(
                     p.push_soft,
                     p,
                     !repo.can_push(),
-                    Msg.PushRepoById { id: rid },
+                    .PushRepoById { id: rid },
                 )
             })
         }

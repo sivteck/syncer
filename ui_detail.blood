@@ -16,7 +16,7 @@ pub fn draw_detail_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 "Add a ${s.default_remote_label()} ↔ ${s.local_label()} repository or folder pair to start syncing.",
                 "Add Repository",
                 s.theme,
-                .Some(Msg.OpenAddRepo),
+                .Some(.OpenAddRepo),
             )
             return
         }
@@ -42,10 +42,12 @@ pub fn draw_detail_pane(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         } else if !repo.status.last_error.is_empty() && !repo.is_busy() {
             draw_banner(
                 mut v,
-                "err_banner",
-                "exclamationmark.triangle.fill",
-                "Last sync failed",
-                repo.status.last_error,
+                BannerSpec {
+                    key: "err_banner"
+                    symbol: "exclamationmark.triangle.fill"
+                    title: "Last sync failed"
+                    message: repo.status.last_error.clone()
+                },
                 p.danger_soft,
                 p.danger_ink,
                 p,
@@ -126,11 +128,11 @@ priv fn draw_dirty_banner(
             })
             if confirm_mode is .DiscardReset {
                 v.row("cf_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
-                    draw_toolbar_btn(mut v, "d_cancel", "", "Cancel", p, false, Msg.CancelResetToRemote)
-                    draw_solid_btn(mut v, "d_ok", "Confirm Discard", p.danger_top, p.danger_bot, p, false, Msg.ConfirmDiscardToRemote)
+                    draw_toolbar_btn(mut v, "d_cancel", "", "Cancel", p, false, .CancelResetToRemote)
+                    draw_solid_btn(mut v, "d_ok", "Confirm Discard", p.danger_top, p.danger_bot, p, false, .ConfirmDiscardToRemote)
                 })
             } else {
-                draw_toolbar_btn(mut v, "d_req", "trash", "Discard & Use ${labels.remote}", p, false, Msg.RequestDiscardToRemote)
+                draw_toolbar_btn(mut v, "d_req", "trash", "Discard & Use ${labels.remote}", p, false, .RequestDiscardToRemote)
             }
         })
     })
@@ -213,8 +215,8 @@ priv fn draw_divergence_card(
                     })
                     v.text("msg", "Creates branch 'backup-local-${div.branch}-…' at current ${labels.local} HEAD, then resets to ${labels.remote} HEAD.", m_st)
                     v.row("cf_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
-                        draw_toolbar_btn(mut v, "cf_cancel", "", "Cancel", p, false, Msg.CancelResetToRemote)
-                        draw_solid_btn(mut v, "cf_ok", "Confirm Backup & Reset", p.pull_top, p.pull_bot, p, dirty, Msg.ConfirmResetToRemote)
+                        draw_toolbar_btn(mut v, "cf_cancel", "", "Cancel", p, false, .CancelResetToRemote)
+                        draw_solid_btn(mut v, "cf_ok", "Confirm Backup & Reset", p.pull_top, p.pull_bot, p, dirty, .ConfirmResetToRemote)
                     })
                 })
             }
@@ -234,18 +236,18 @@ priv fn draw_divergence_card(
                     })
                     v.text("msg", "Permanently discards ${div.ahead_count} ${labels.local}-only commit(s) & uncommitted changes on '${div.branch}' (no backup) and resets to ${labels.remote} HEAD.", m_st)
                     v.row("cf_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
-                        draw_toolbar_btn(mut v, "cf_cancel", "", "Cancel", p, false, Msg.CancelResetToRemote)
-                        draw_solid_btn(mut v, "cf_ok", "Confirm Discard & Reset", p.danger_top, p.danger_bot, p, false, Msg.ConfirmDiscardToRemote)
+                        draw_toolbar_btn(mut v, "cf_cancel", "", "Cancel", p, false, .CancelResetToRemote)
+                        draw_solid_btn(mut v, "cf_ok", "Confirm Discard & Reset", p.danger_top, p.danger_bot, p, false, .ConfirmDiscardToRemote)
                     })
                 })
             }
             .None => {
                 v.row("div_actions", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, |mut v| {
                     v.row("div_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
-                        draw_toolbar_btn(mut v, "btn_bk_reset", "arrow.counterclockwise", "Backup & Use ${labels.remote}", p, dirty, Msg.RequestResetToRemote)
-                        draw_toolbar_btn(mut v, "btn_discard", "trash", "Discard & Use ${labels.remote}", p, false, Msg.RequestDiscardToRemote)
-                        draw_toolbar_btn(mut v, "btn_rebase", "arrow.triangle.pull", "Rebase", p, dirty, Msg.RebaseSelectedOntoRemote)
-                        draw_toolbar_btn(mut v, "btn_merge", "arrow.triangle.merge", "Merge", p, dirty, Msg.MergeSelectedFromRemote)
+                        draw_toolbar_btn(mut v, "btn_bk_reset", "arrow.counterclockwise", "Backup & Use ${labels.remote}", p, dirty, .RequestResetToRemote)
+                        draw_toolbar_btn(mut v, "btn_discard", "trash", "Discard & Use ${labels.remote}", p, false, .RequestDiscardToRemote)
+                        draw_toolbar_btn(mut v, "btn_rebase", "arrow.triangle.pull", "Rebase", p, dirty, .RebaseSelectedOntoRemote)
+                        draw_toolbar_btn(mut v, "btn_merge", "arrow.triangle.merge", "Merge", p, dirty, .MergeSelectedFromRemote)
                     })
                     if dirty {
                         let dst = v.style(ui.Style {
@@ -314,12 +316,16 @@ priv fn draw_div_commit_col(
     })
 }
 
+priv struct BannerSpec {
+    key: str
+    symbol: str
+    title: str
+    message: str
+}
+
 priv fn draw_banner(
     mut v: ui.View<Msg>,
-    key: str,
-    symbol: str,
-    title: str,
-    message: str,
+    spec: BannerSpec,
     bg: ui.Color,
     ink: ui.Color,
     p: Palette,
@@ -332,20 +338,20 @@ priv fn draw_banner(
         radius: 10.0
         pad: ui.Insets.xy(13.0, 10.0)
     })
-    v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
-        draw_symbol(mut v, "ico", symbol, 16.0, 14.0, 2u8, ink)
+    v.row(spec.key, ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+        draw_symbol(mut v, "ico", spec.symbol, 16.0, 14.0, 2u8, ink)
         v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
             let tst = v.style(ui.Style {
                 font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
                 color: .Some(ink)
                 text_trim: .Cap
             })
-            v.text("t", title, tst)
+            v.text("t", spec.title, tst)
             let mst = v.style(ui.Style {
                 font: ui.Font.sized(11.5, ui.FACE_REGULAR)
                 color: .Some(p.text_secondary)
             })
-            v.text("m", message, mst)
+            v.text("m", spec.message, mst)
         })
     })
 }
@@ -472,9 +478,9 @@ priv fn draw_repo_header(
 
         // Right Toolbar Pill Group
         v.row("hero_actions", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
-            draw_toolbar_btn(mut v, "btn_refresh", "arrow.clockwise", "Refresh", p, repo.is_busy(), Msg.RefreshSelected)
-            draw_toolbar_btn(mut v, "btn_finder", "folder", "Finder", p, !repo.status.cloned, Msg.RevealLocal)
-            draw_toolbar_btn(mut v, "btn_edit", "slider.horizontal.3", "Edit", p, repo.is_busy(), Msg.OpenEditRepo)
+            draw_toolbar_btn(mut v, "btn_refresh", "arrow.clockwise", "Refresh", p, repo.is_busy(), .RefreshSelected)
+            draw_toolbar_btn(mut v, "btn_finder", "folder", "Finder", p, !repo.status.cloned, .RevealLocal)
+            draw_toolbar_btn(mut v, "btn_edit", "slider.horizontal.3", "Edit", p, repo.is_busy(), .OpenEditRepo)
         })
     })
 }
@@ -638,10 +644,12 @@ priv fn draw_sync_flow_card(
             }
             draw_sync_action_btn(
                 mut v,
-                "btn_pull",
-                "arrow.down.circle.fill",
-                pull_label,
-                "⌘↓",
+                SyncActionSpec {
+                    key: "btn_pull"
+                    symbol: "arrow.down.circle.fill"
+                    label: pull_label
+                    shortcut: "⌘↓"
+                },
                 p.pull_top,
                 p.pull_bot,
                 p.pull_hover,
@@ -649,7 +657,7 @@ priv fn draw_sync_flow_card(
                 p,
                 !repo.can_pull(),
                 repo.op is .Pulling,
-                Msg.PullSelected,
+                .PullSelected,
             )
 
             let push_label = if repo.op is .Pushing {
@@ -659,10 +667,12 @@ priv fn draw_sync_flow_card(
             }
             draw_sync_action_btn(
                 mut v,
-                "btn_push",
-                "arrow.up.circle.fill",
-                push_label,
-                "⌘↑",
+                SyncActionSpec {
+                    key: "btn_push"
+                    symbol: "arrow.up.circle.fill"
+                    label: push_label
+                    shortcut: "⌘↑"
+                },
                 p.push_top,
                 p.push_bot,
                 p.push_hover,
@@ -670,7 +680,7 @@ priv fn draw_sync_flow_card(
                 p,
                 !repo.can_push(),
                 repo.op is .Pushing,
-                Msg.PushSelected,
+                .PushSelected,
             )
         })
 
@@ -678,8 +688,8 @@ priv fn draw_sync_flow_card(
         if repo.config.is_rsync() {
             v.row("rsync_preview_row", ui.Box { h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }, |mut v| {
                 v.row("prev_btns", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
-                    draw_toolbar_btn(mut v, "prev_pull", "eye", "Preview Pull", p, repo.is_busy(), Msg.PreviewPullSelected)
-                    draw_toolbar_btn(mut v, "prev_push", "eye", "Preview Push", p, repo.is_busy() || !repo.status.cloned, Msg.PreviewPushSelected)
+                    draw_toolbar_btn(mut v, "prev_pull", "eye", "Preview Pull", p, repo.is_busy(), .PreviewPullSelected)
+                    draw_toolbar_btn(mut v, "prev_push", "eye", "Preview Push", p, repo.is_busy() || !repo.status.cloned, .PreviewPushSelected)
                 })
                 let ex_summary = if repo.config.excludes.is_empty() {
                     "No excludes"
@@ -749,7 +759,7 @@ priv fn draw_activity_tab(mut v: ui.View<Msg>, repo: RepoRuntime, p: Palette) {
                 }
             })
             if !repo.logs.is_empty() {
-                draw_ghost_btn(mut v, "clear_log", "trash", "Clear", p, false, Msg.ClearLogs)
+                draw_ghost_btn(mut v, "clear_log", "trash", "Clear", p, false, .ClearLogs)
             }
         })
 

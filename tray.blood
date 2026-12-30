@@ -1,34 +1,34 @@
 namespace syncer
 
 pub extern service TraySys {
-    @target(os = "macos")
+    @target(os: "macos")
     fn install() -> i32 = "syncer_tray_install"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn poll_cmd() -> u32 = "syncer_tray_poll_cmd"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn compute_anchor(w: f32, h: f32) -> i32 = "syncer_tray_compute_anchor"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn anchor_x() -> f32 = "syncer_tray_anchor_x"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn anchor_y() -> f32 = "syncer_tray_anchor_y"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn set_panel_open(open: i32) = "syncer_tray_set_panel_open"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn set_background_mode(bg: i32) = "syncer_tray_set_background_mode"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn activate_app() = "syncer_tray_activate_app"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn set_status(text: [u8]) = "syncer_tray_set_status"
 
-    @target(os = "macos")
+    @target(os: "macos")
     fn remove() = "syncer_tray_remove"
 }
 

@@ -36,8 +36,8 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                 })
             })
             v.row("brand_acts", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
-                draw_ghost_btn(mut v, "machine_names", "slider.horizontal.3", "", p, false, Msg.OpenMachineNames)
-                draw_ghost_btn(mut v, "refresh_all", "arrow.clockwise", "", p, s.any_busy(), Msg.RefreshAll)
+                draw_ghost_btn(mut v, "machine_names", "slider.horizontal.3", "", p, false, .OpenMachineNames)
+                draw_ghost_btn(mut v, "refresh_all", "arrow.clockwise", "", p, s.any_busy(), .RefreshAll)
             })
         })
 
@@ -62,10 +62,10 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                     let sel_ix = s.selected_index() ?? 0u64
                     let can_up = sel_ix > 0u64
                     let can_down = sel_ix + 1u64 < s.repos.len()
-                    draw_ghost_btn(mut v, "move_up", "chevron.up", "", p, !can_up, Msg.MoveSelectedUp)
-                    draw_ghost_btn(mut v, "move_down", "chevron.down", "", p, !can_down, Msg.MoveSelectedDown)
+                    draw_ghost_btn(mut v, "move_up", "chevron.up", "", p, !can_up, .MoveSelectedUp)
+                    draw_ghost_btn(mut v, "move_down", "chevron.down", "", p, !can_down, .MoveSelectedDown)
                 }
-                draw_ghost_btn(mut v, "add_repo_btn", "plus", "Add", p, false, Msg.OpenAddRepo)
+                draw_ghost_btn(mut v, "add_repo_btn", "plus", "Add", p, false, .OpenAddRepo)
             })
         })
 
@@ -103,23 +103,23 @@ pub fn draw_sidebar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         // Quiet Batch Actions Row
         v.row("batch_row", ui.Box { h: .Hug, gap: 7.0 }, |mut v| {
             let busy = s.any_busy() || s.repos.is_empty()
-            draw_batch_btn(mut v, "pull_all", "arrow.down", "Pull All", p.pull_ink, p, busy, Msg.PullAll)
-            draw_batch_btn(mut v, "push_all", "arrow.up", "Push All", p.push_ink, p, busy, Msg.PushAll)
+            draw_batch_btn(mut v, "pull_all", "arrow.down", "Pull All", p.pull_ink, p, busy, .PullAll)
+            draw_batch_btn(mut v, "push_all", "arrow.up", "Push All", p.push_ink, p, busy, .PushAll)
         })
 
         // Footer Controls
         v.row("footer_row", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }, |mut v| {
             let theme_sym = if s.theme is .Dark { "sun.max" } else { "moon" }
             let theme_lbl = if s.theme is .Dark { "Light" } else { "Dark" }
-            draw_ghost_btn(mut v, "theme_toggle", theme_sym, theme_lbl, p, false, Msg.ToggleTheme)
+            draw_ghost_btn(mut v, "theme_toggle", theme_sym, theme_lbl, p, false, .ToggleTheme)
 
             let bg_sym = if s.run_in_background { "menubar.rectangle" } else { "xmark.square" }
             let bg_lbl = if s.run_in_background { "Bg On" } else { "Bg Off" }
-            draw_ghost_btn(mut v, "bg_toggle", bg_sym, bg_lbl, p, false, Msg.ToggleRunInBackground)
+            draw_ghost_btn(mut v, "bg_toggle", bg_sym, bg_lbl, p, false, .ToggleRunInBackground)
 
             let notif_sym = if s.desktop_notifications { "bell.fill" } else { "bell.slash" }
             let notif_lbl = if s.desktop_notifications { "Alerts" } else { "Muted" }
-            draw_ghost_btn(mut v, "notif_toggle", notif_sym, notif_lbl, p, false, Msg.ToggleNotifications)
+            draw_ghost_btn(mut v, "notif_toggle", notif_sym, notif_lbl, p, false, .ToggleNotifications)
         })
     })
 }
@@ -172,11 +172,11 @@ priv fn draw_host_card(mut v: ui.View<Msg>, ix: u64, hs: HostState, p: Palette) 
 
         match hs.conn {
             .Connected => {
-                draw_ghost_btn(mut v, "disc", "xmark", "", p, false, Msg.DisconnectHost { host: hs.host.clone() })
+                draw_ghost_btn(mut v, "disc", "xmark", "", p, false, .DisconnectHost { host: hs.host.clone() })
             }
             .Connecting => ()
             _ => {
-                draw_ghost_btn(mut v, "conn", "bolt.fill", "Connect", p, false, Msg.ConnectHost { host: hs.host.clone() })
+                draw_ghost_btn(mut v, "conn", "bolt.fill", "Connect", p, false, .ConnectHost { host: hs.host.clone() })
             }
         }
     })
@@ -234,13 +234,13 @@ priv fn draw_repo_sidebar_row(
 
     let repo_id = repo.config.id.clone()
     v.row("repo_${repo_id}", ui.Box { style: row_st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }, |mut v| {
-        v.on_click(Msg.SelectRepo { id: repo_id.clone() })
+        v.on_click(.SelectRepo { id: repo_id.clone() })
         v.on_drag(|ev| -> Option<Msg> {
             match ev.kind {
-                .Start => .Some(Msg.RepoDragStart { id: repo_id.clone(), ix })
-                .Move => .Some(Msg.RepoDragMove { dy: ev.dy, row_h: ev.rect.h })
-                .End => .Some(Msg.RepoDragEnd)
-                .Cancel => .Some(Msg.RepoDragCancel)
+                .Start => .Some(.RepoDragStart { id: repo_id.clone(), ix })
+                .Move => .Some(.RepoDragMove { dy: ev.dy, row_h: ev.rect.h })
+                .End => .Some(.RepoDragEnd)
+                .Cancel => .Some(.RepoDragCancel)
             }
         })
 

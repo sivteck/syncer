@@ -30,7 +30,7 @@ pub fn run_worker(
                 let sock = ssh_socket_path(pid, host)
                 askpass_seq += 1u64
                 match ssh_connect(pid, host, sock, password, self_exe, base_env.view_of(), askpass_seq) {
-                    .Connected { .. } => {
+                    .Connected => {
                         track_host(mut active_hosts, host)
                         emit(res_sink, .HostUpdated {
                             host: host.clone()
@@ -981,7 +981,9 @@ priv fn handle_rsync(
     emit(res_sink, .RepoPhase { repo_id: repo_id.clone(), op, detail: phase_txt })
 
     let ssh_cmd = git_ssh_command(sock)
-    let args = build_rsync_args(.Some(ssh_cmd), target.excludes.view_of(), target.delete_extra, dry_run, src, dst)
+    let del_pol = if target.delete_extra { RsyncDeletePolicy.DeleteExtra } else { RsyncDeletePolicy.KeepExtra }
+    let rs_mode = if dry_run { RsyncMode.DryRun } else { RsyncMode.Transfer }
+    let args = build_rsync_args(.Some(ssh_cmd), target.excludes.view_of(), del_pol, rs_mode, src, dst)
     let res = run_cmd("rsync", args.view_of(), "", 600u64, .None)
 
     let items = parse_rsync_itemized_lines(res.stdout)
@@ -1050,13 +1052,13 @@ priv fn handle_rsync(
 }
 
 pub struct SyncExecReport {
-    ok: bool = false
-    warn_only: bool = false
-    auth_required: bool = false
-    summary: str = ""
-    error: str = ""
-    status: RepoStatus = RepoStatus {}
-    logs: Vec<str> = []
+    pub ok: bool = false
+    pub warn_only: bool = false
+    pub auth_required: bool = false
+    pub summary: str = ""
+    pub error: str = ""
+    pub status: RepoStatus = RepoStatus {}
+    pub logs: Vec<str> = []
 }
 
 pub fn inspect_entry_status(rc: RepoConfig) -> RepoStatus needs { std.sys.Process, std.sys.Fs } {
@@ -1108,20 +1110,20 @@ pub fn mcp_check_ssh_host(
     }
     askpass_seq += 1u64
     match ssh_connect(pid, host, sock, .None, self_exe, base_env, askpass_seq) {
-        .Connected { .. } => {
+        .Connected => {
             track_host(mut active_hosts, host)
             (.Connected, "Connected via SSH key (10m ControlPersist)")
         }
-        .NeedsAuth { .. } => {
+        .NeedsAuth => {
             let kc_pw = read_keychain_password(host)
             if move kc_pw is .Some(pw) {
                 askpass_seq += 1u64
                 match ssh_connect(pid, host, sock, .Some(move pw), self_exe, base_env, askpass_seq) {
-                    .Connected { .. } => {
+                    .Connected => {
                         track_host(mut active_hosts, host)
                         (.Connected, "Connected via Keychain (10m ControlPersist)")
                     }
-                    .NeedsAuth { .. } => (
+                    .NeedsAuth => (
                         .AuthRequired,
                         "SSH authentication failed for $host. Open Syncer and reconnect once to refresh Keychain.",
                     )

@@ -40,10 +40,10 @@ priv fn draw_git_stats_body(mut v: ui.View<Msg>, repo: RepoRuntime, labels: Mach
 
     // 1. 4-Tile KPI Strip
     v.row("git_kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-        draw_kpi_card(mut v, "kpi_commits", "arrow.triangle.branch", "COMMITS", "${st.total_commits}", "on ${repo.status.branch}", p.accent, p)
-        draw_kpi_card(mut v, "kpi_branches", "point.3.connected.trianglepath.dotted", "BRANCHES", "${st.branch_count}", "local refs", p.pull_ink, p)
-        draw_kpi_card(mut v, "kpi_files", "doc.on.doc", "TRACKED FILES", "${st.tracked_files}", "in index", p.push_ink, p)
-        draw_kpi_card(mut v, "kpi_size", "internaldrive", "REPO SIZE", disk_txt, "${labels.local} disk", p.text_secondary, p)
+        draw_kpi_card(mut v, KpiCardSpec { key: "kpi_commits", symbol: "arrow.triangle.branch", label: "COMMITS", value: "${st.total_commits}", sub: "on ${repo.status.branch}" }, p.accent, p)
+        draw_kpi_card(mut v, KpiCardSpec { key: "kpi_branches", symbol: "point.3.connected.trianglepath.dotted", label: "BRANCHES", value: "${st.branch_count}", sub: "local refs" }, p.pull_ink, p)
+        draw_kpi_card(mut v, KpiCardSpec { key: "kpi_files", symbol: "doc.on.doc", label: "TRACKED FILES", value: "${st.tracked_files}", sub: "in index" }, p.push_ink, p)
+        draw_kpi_card(mut v, KpiCardSpec { key: "kpi_size", symbol: "internaldrive", label: "REPO SIZE", value: disk_txt, sub: "${labels.local} disk" }, p.text_secondary, p)
     })
 
     // 2. 14-Day Commit Activity Vertical Bar Chart
@@ -92,10 +92,10 @@ priv fn draw_rsync_stats_body(mut v: ui.View<Msg>, repo: RepoRuntime, labels: Ma
 
     // 1. 4-Tile KPI Strip
     v.row("rs_kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
-        draw_kpi_card(mut v, "kpi_files", "doc.on.doc.fill", "FILES", "${st.tracked_files}", "${repo.status.local_file_count} top-level", p.accent, p)
-        draw_kpi_card(mut v, "kpi_size", "externaldrive.fill", "FOLDER SIZE", disk_txt, "${labels.local} disk", p.pull_ink, p)
-        draw_kpi_card(mut v, "kpi_xfer", "arrow.up.arrow.down.circle.fill", "LAST TRANSFER", xfer_txt, mode_sub, p.push_ink, p)
-        draw_kpi_card(mut v, "kpi_runs", "clock.arrow.circlepath", "SESSION RUNS", runs_txt, "pull · push", p.warn_ink, p)
+        draw_kpi_card(mut v, KpiCardSpec { key: "kpi_files", symbol: "doc.on.doc.fill", label: "FILES", value: "${st.tracked_files}", sub: "${repo.status.local_file_count} top-level" }, p.accent, p)
+        draw_kpi_card(mut v, KpiCardSpec { key: "kpi_size", symbol: "externaldrive.fill", label: "FOLDER SIZE", value: disk_txt, sub: "${labels.local} disk" }, p.pull_ink, p)
+        draw_kpi_card(mut v, KpiCardSpec { key: "kpi_xfer", symbol: "arrow.up.arrow.down.circle.fill", label: "LAST TRANSFER", value: xfer_txt, sub: mode_sub }, p.push_ink, p)
+        draw_kpi_card(mut v, KpiCardSpec { key: "kpi_runs", symbol: "clock.arrow.circlepath", label: "SESSION RUNS", value: runs_txt, sub: "pull · push" }, p.warn_ink, p)
     })
 
     // 2. Last Sync / Dry-Run Change Breakdown Stacked Bar Chart
@@ -135,13 +135,17 @@ priv fn draw_rsync_stats_body(mut v: ui.View<Msg>, repo: RepoRuntime, labels: Ma
     }
 }
 
+priv struct KpiCardSpec {
+    key: str
+    symbol: str
+    label: str
+    value: str
+    sub: str
+}
+
 priv fn draw_kpi_card(
     mut v: ui.View<Msg>,
-    key: str,
-    symbol: str,
-    label: str,
-    value: str,
-    sub: str,
+    spec: KpiCardSpec,
     tint: ui.Color,
     p: Palette,
 ) {
@@ -153,23 +157,23 @@ priv fn draw_kpi_card(
         radius: 11.0
         pad: ui.Insets.xy(12.0, 10.0)
     })
-    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+    v.col(spec.key, ui.Box { style: st, w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
         v.row("hdr", ui.Box { h: .Hug, gap: 5.0, align: .Center }, |mut v| {
-            draw_symbol(mut v, "ico", symbol, 12.5, 11.0, 1u8, tint)
-            draw_section_label(mut v, "lbl", label, p)
+            draw_symbol(mut v, "ico", spec.symbol, 12.5, 11.0, 1u8, tint)
+            draw_section_label(mut v, "lbl", spec.label, p)
         })
         let val_st = v.style(ui.Style {
             font: ui.Font.sized(19.0, ui.FACE_BOLD)
             color: .Some(p.text)
             text_trim: .Cap
         })
-        v.text("val", value, val_st)
+        v.text("val", spec.value, val_st)
         let sub_st = v.style(ui.Style {
             font: ui.Font.sized(10.5, ui.FACE_REGULAR)
             color: .Some(p.text_muted)
             text_trim: .Cap
         })
-        v.text("sub", ui.tokens.fit(sub, 18u64, .Right), sub_st)
+        v.text("sub", ui.tokens.fit(spec.sub, 18u64, .Right), sub_st)
     })
 }
 

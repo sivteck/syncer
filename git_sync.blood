@@ -1,11 +1,11 @@
 namespace syncer
 
 pub struct CmdResult {
-    ok: bool
-    code: u8
-    stdout: str
-    stderr: str
-    timed_out: bool
+    pub ok: bool
+    pub code: u8
+    pub stdout: str
+    pub stderr: str
+    pub timed_out: bool
 }
 
 pub enum SshConnectOutcome {
@@ -75,11 +75,23 @@ pub fn build_remote_mkdir_script(remote_dir: str) -> str fails { ValidationError
     "mkdir -p -- $q_dir"
 }
 
+@derive(Copy, Eq, Show)
+pub enum RsyncDeletePolicy {
+    KeepExtra
+    DeleteExtra
+}
+
+@derive(Copy, Eq, Show)
+pub enum RsyncMode {
+    Transfer
+    DryRun
+}
+
 pub fn build_rsync_args(
     ssh_cmd: Option<str>,
     excludes: [str],
-    delete_extra: bool,
-    dry_run: bool,
+    delete_policy: RsyncDeletePolicy,
+    mode: RsyncMode,
     src: str,
     dst: str,
 ) -> Vec<str> {
@@ -88,10 +100,10 @@ pub fn build_rsync_args(
         args.push("-e")
         args.push(cmd.clone())
     }
-    if dry_run {
+    if mode is .DryRun {
         args.push("--dry-run")
     }
-    if delete_extra {
+    if delete_policy is .DeleteExtra {
         args.push("--delete")
     }
     for ex in excludes {
@@ -204,7 +216,7 @@ pub fn run_cmd(
         let out = std.sys.Process.run_status(cmd)?
         let (ok, code) = match out.status {
             .Code { code } => (code == 0u8, code)
-            .Signal { .. } => (false, 128u8)
+            .Signal => (false, 128u8)
             .Unknown => (false, 1u8)
         }
         CmdResult {
@@ -241,6 +253,15 @@ pub fn ssh_check_alive(host: str, sock: str) -> bool needs { std.sys.Process } {
     res.ok
 }
 
+priv fn remove_file_if_present(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
 pub fn ssh_disconnect(host: str, sock: str) needs { std.sys.Process, std.sys.Fs } {
     if (try validate_remote_host(host)) is .Ok(_) {
         let _ = run_cmd(
@@ -251,7 +272,7 @@ pub fn ssh_disconnect(host: str, sock: str) needs { std.sys.Process, std.sys.Fs 
             .None,
         )
     }
-    let _ = try std.sys.Fs.remove(sock)
+    let _ = remove_file_if_present(sock)
 }
 
 priv fn make_env_with(base_env: [str], extra: [str]) -> Vec<str> {
@@ -312,7 +333,7 @@ pub fn ssh_connect(
     }
 
     // Remove any stale socket file first.
-    let _ = try std.sys.Fs.remove(sock)
+    let _ = remove_file_if_present(sock)
 
     let err_file = "$rt_dir/err-$askpass_seq.log"
     SecHost.wipe_and_unlink(err_file)

@@ -21,4 +21,5 @@ Package {
             frameworks: ["AppKit", "Foundation"]
         }
     }
+    toolchain: "0.0.28"
 }

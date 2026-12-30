@@ -8,15 +8,15 @@ pub enum EntryKind {
 
 @derive(Eq, std.Json)
 pub struct RepoConfig {
-    id: str
-    name: str
-    remote_host: str
-    remote_repo: str
-    local_repo: str
-    remote_name: str = ""
-    kind: str = "git"
-    excludes: Vec<str> = []
-    delete_extra: bool = false
+    pub id: str
+    pub name: str
+    pub remote_host: str
+    pub remote_repo: str
+    pub local_repo: str
+    pub remote_name: str = ""
+    pub kind: str = "git"
+    pub excludes: Vec<str> = []
+    pub delete_extra: bool = false
 }
 
 pub fn RepoConfig.entry_kind(rc: RepoConfig) -> EntryKind {
@@ -29,20 +29,20 @@ pub fn RepoConfig.is_rsync(rc: RepoConfig) -> bool {
 
 @derive(Eq, std.Json)
 pub struct AppConfig {
-    version: u64 = 1u64
-    theme: str = "dark"
-    desktop_notifications: bool = true
-    run_in_background: bool = true
-    local_name: str = "Local"
-    remote_name: str = "Remote"
-    tray_unchecked_ids: Vec<str> = []
-    repos: Vec<RepoConfig> = []
+    pub version: u64 = 1u64
+    pub theme: str = "dark"
+    pub desktop_notifications: bool = true
+    pub run_in_background: bool = true
+    pub local_name: str = "Local"
+    pub remote_name: str = "Remote"
+    pub tray_unchecked_ids: Vec<str> = []
+    pub repos: Vec<RepoConfig> = []
 }
 
 @derive(Eq)
 pub struct MachineLabels {
-    local: str = "Local"
-    remote: str = "Remote"
+    pub local: str = "Local"
+    pub remote: str = "Remote"
 }
 
 pub fn resolve_machine_labels(cfg: AppConfig, rc: RepoConfig) -> MachineLabels {
@@ -71,8 +71,8 @@ pub enum LogLevel {
 
 @derive(Eq)
 pub struct LogEntry {
-    level: LogLevel
-    text: str
+    pub level: LogLevel
+    pub text: str
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -86,69 +86,69 @@ pub enum RepoOp {
 
 @derive(Eq)
 pub struct NamedCount {
-    label: str = ""
-    count: u64 = 0u64
+    pub label: str = ""
+    pub count: u64 = 0u64
 }
 
 @derive(Eq)
 pub struct SyncHistoryEntry {
-    direction: str = ""
-    ok: bool = true
-    items: u64 = 0u64
-    bytes: u64 = 0u64
-    duration_ms: u64 = 0u64
+    pub direction: str = ""
+    pub ok: bool = true
+    pub items: u64 = 0u64
+    pub bytes: u64 = 0u64
+    pub duration_ms: u64 = 0u64
 }
 
 @derive(Eq)
 pub struct RepoStats {
-    total_commits: u64 = 0u64
-    branch_count: u64 = 0u64
-    tracked_files: u64 = 0u64
-    disk_bytes: u64 = 0u64
-    daily_commits: Vec<u64> = []
-    top_authors: Vec<NamedCount> = []
-    top_extensions: Vec<NamedCount> = []
-    top_subdirs: Vec<NamedCount> = []
-    last_added: u64 = 0u64
-    last_updated: u64 = 0u64
-    last_deleted: u64 = 0u64
-    last_transferred_bytes: u64 = 0u64
-    last_duration_ms: u64 = 0u64
-    total_pulls: u64 = 0u64
-    total_pushes: u64 = 0u64
-    history: Vec<SyncHistoryEntry> = []
+    pub total_commits: u64 = 0u64
+    pub branch_count: u64 = 0u64
+    pub tracked_files: u64 = 0u64
+    pub disk_bytes: u64 = 0u64
+    pub daily_commits: Vec<u64> = []
+    pub top_authors: Vec<NamedCount> = []
+    pub top_extensions: Vec<NamedCount> = []
+    pub top_subdirs: Vec<NamedCount> = []
+    pub last_added: u64 = 0u64
+    pub last_updated: u64 = 0u64
+    pub last_deleted: u64 = 0u64
+    pub last_transferred_bytes: u64 = 0u64
+    pub last_duration_ms: u64 = 0u64
+    pub total_pulls: u64 = 0u64
+    pub total_pushes: u64 = 0u64
+    pub history: Vec<SyncHistoryEntry> = []
 }
 
 @derive(Eq)
 pub struct DivergenceInfo {
-    diverged: bool = false
-    branch: str = ""
-    ahead_count: u64 = 0u64
-    behind_count: u64 = 0u64
-    merge_base: str = ""
-    local_only_commits: Vec<str> = []
-    remote_only_commits: Vec<str> = []
+    pub diverged: bool = false
+    pub branch: str = ""
+    pub ahead_count: u64 = 0u64
+    pub behind_count: u64 = 0u64
+    pub merge_base: str = ""
+    pub local_only_commits: Vec<str> = []
+    pub remote_only_commits: Vec<str> = []
 }
 
 @derive(Eq)
 pub struct RepoStatus {
-    checked: bool = false
-    cloned: bool = false
-    branch: str = ""
-    detached: bool = false
-    has_commits: bool = false
-    head_short: str = ""
-    is_shallow: bool = false
-    dirty_count: u64 = 0u64
-    dirty_files: Vec<str> = []
-    recent_commits: Vec<str> = []
-    local_file_count: u64 = 0u64
-    preview_items: Vec<str> = []
-    preview_label: str = ""
-    divergence: DivergenceInfo = DivergenceInfo {}
-    stats: RepoStats = RepoStats {}
-    last_summary: str = ""
-    last_error: str = ""
+    pub checked: bool = false
+    pub cloned: bool = false
+    pub branch: str = ""
+    pub detached: bool = false
+    pub has_commits: bool = false
+    pub head_short: str = ""
+    pub is_shallow: bool = false
+    pub dirty_count: u64 = 0u64
+    pub dirty_files: Vec<str> = []
+    pub recent_commits: Vec<str> = []
+    pub local_file_count: u64 = 0u64
+    pub preview_items: Vec<str> = []
+    pub preview_label: str = ""
+    pub divergence: DivergenceInfo = DivergenceInfo {}
+    pub stats: RepoStats = RepoStats {}
+    pub last_summary: str = ""
+    pub last_error: str = ""
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -162,17 +162,17 @@ pub enum HostConnState {
 
 @derive(Eq)
 pub struct HostState {
-    host: str
-    conn: HostConnState = .Disconnected
-    detail: str = ""
+    pub host: str
+    pub conn: HostConnState = .Disconnected
+    pub detail: str = ""
 }
 
 pub struct RepoRuntime {
-    config: RepoConfig
-    status: RepoStatus = RepoStatus {}
-    op: RepoOp = .Idle
-    op_detail: str = ""
-    logs: Vec<LogEntry> = []
+    pub config: RepoConfig
+    pub status: RepoStatus = RepoStatus {}
+    pub op: RepoOp = .Idle
+    pub op_detail: str = ""
+    pub logs: Vec<LogEntry> = []
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -191,9 +191,9 @@ pub enum PendingAction {
 
 @derive(Eq)
 pub struct PendingJob {
-    host: str = ""
-    repo_id: str = ""
-    action: PendingAction = .None
+    pub host: str = ""
+    pub repo_id: str = ""
+    pub action: PendingAction = .None
 }
 
 pub enum WorkerReq {

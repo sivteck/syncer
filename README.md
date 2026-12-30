@@ -155,7 +155,7 @@ All entries and preferences are stored locally at `~/.config/syncer/repos.json` 
 ## Requirements
 
 - macOS 15+ (Apple Silicon `arm64`)
-- [Blood](https://github.com/anomalyco/blood) (`v0.0.26`)
+- [Blood](https://github.com/anomalyco/blood) (`v0.0.28`)
 - `git`, `ssh` (OpenSSH 8.4+), and `rsync`
 
 ## Build, Verify & Run

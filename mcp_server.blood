@@ -6,137 +6,137 @@ pub const MCP_URI_STATUS_PREFIX: str = "syncer://entries/"
 pub const MCP_URI_STATUS_SUFFIX: str = "/status"
 
 @derive(Copy, Eq)
-pub struct McpServerOpts {
-    read_only: bool = false
+pub struct McpServerConfig {
+    pub read_only: bool = false
 }
 
 pub struct McpServerState {
-    home: str
-    pid: u32
-    self_exe: str
-    base_env: Vec<str>
-    opts: McpServerOpts
-    active_hosts: Vec<str> = []
-    askpass_seq: u64 = 1u64
+    pub home: str
+    pub pid: u32
+    pub self_exe: str
+    pub base_env: Vec<str>
+    pub opts: McpServerConfig
+    pub active_hosts: Vec<str> = []
+    pub askpass_seq: u64 = 1u64
 }
 
 @derive(Copy, std.Json)
 @std.Json(deny_unknown_fields)
-struct EmptyArgs {}
+pub struct EmptyArgs {}
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-struct IdArgs {
-    id: str
+pub struct IdArgs {
+    pub id: str
 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-struct PreviewArgs {
-    id: str
-    direction: str
+pub struct PreviewArgs {
+    pub id: str
+    pub direction: str
 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-struct CheckSshArgs {
-    host: Option<str> = .None
+pub struct CheckSshArgs {
+    pub host: Option<str> = .None
 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-struct SyncBatchArgs {
-    ids: Option<Vec<str>> = .None
-    confirm_delete: bool = false
+pub struct SyncBatchArgs {
+    pub ids: Option<Vec<str>> = .None
+    pub confirm_delete: bool = false
 }
 
 @derive(std.Json)
 pub struct McpEntrySummary {
-    id: str
-    name: str
-    kind: str
-    remote_host: str
-    remote_repo: str
-    local_repo: str
-    cloned: bool
-    branch: str
-    head_short: str
-    dirty_count: u64
-    local_file_count: u64
-    can_pull: bool
-    can_push: bool
-    delete_extra: bool
-    excludes: Vec<str>
-    tray_checked: bool
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub remote_host: str
+    pub remote_repo: str
+    pub local_repo: str
+    pub cloned: bool
+    pub branch: str
+    pub head_short: str
+    pub dirty_count: u64
+    pub local_file_count: u64
+    pub can_pull: bool
+    pub can_push: bool
+    pub delete_extra: bool
+    pub excludes: Vec<str>
+    pub tray_checked: bool
 }
 
 @derive(std.Json)
 pub struct McpListEntriesResult {
-    entries: Vec<McpEntrySummary>
-    count: u64
-    read_only_mode: bool
+    pub entries: Vec<McpEntrySummary>
+    pub count: u64
+    pub read_only_mode: bool
 }
 
 @derive(std.Json)
 pub struct McpEntryDetail {
-    id: str
-    name: str
-    kind: str
-    remote_host: str
-    remote_repo: str
-    local_repo: str
-    cloned: bool
-    branch: str
-    detached: bool
-    is_shallow: bool
-    has_commits: bool
-    head_short: str
-    dirty_count: u64
-    dirty_files: Vec<str>
-    recent_commits: Vec<str>
-    local_file_count: u64
-    can_pull: bool
-    can_push: bool
-    delete_extra: bool
-    excludes: Vec<str>
-    tray_checked: bool
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub remote_host: str
+    pub remote_repo: str
+    pub local_repo: str
+    pub cloned: bool
+    pub branch: str
+    pub detached: bool
+    pub is_shallow: bool
+    pub has_commits: bool
+    pub head_short: str
+    pub dirty_count: u64
+    pub dirty_files: Vec<str>
+    pub recent_commits: Vec<str>
+    pub local_file_count: u64
+    pub can_pull: bool
+    pub can_push: bool
+    pub delete_extra: bool
+    pub excludes: Vec<str>
+    pub tray_checked: bool
 }
 
 @derive(std.Json)
 pub struct McpHostCheck {
-    host: str
-    state: str
-    detail: str
+    pub host: str
+    pub state: str
+    pub detail: str
 }
 
 @derive(std.Json)
 pub struct McpCheckSshResult {
-    hosts: Vec<McpHostCheck>
+    pub hosts: Vec<McpHostCheck>
 }
 
 @derive(std.Json)
 pub struct McpSyncItemResult {
-    id: str
-    name: str
-    kind: str
-    direction: str
-    ok: bool
-    warn_only: bool
-    auth_required: bool
-    needs_delete_confirmation: bool
-    summary: str
-    error: str
-    head_short: str
-    dirty_count: u64
-    preview_items: Vec<str>
-    logs: Vec<str>
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub direction: str
+    pub ok: bool
+    pub warn_only: bool
+    pub auth_required: bool
+    pub needs_delete_confirmation: bool
+    pub summary: str
+    pub error: str
+    pub head_short: str
+    pub dirty_count: u64
+    pub preview_items: Vec<str>
+    pub logs: Vec<str>
 }
 
 @derive(std.Json)
 pub struct McpSyncBatchResult {
-    direction: str
-    ok: bool
-    results: Vec<McpSyncItemResult>
+    pub direction: str
+    pub ok: bool
+    pub results: Vec<McpSyncItemResult>
 }
 
 priv fn make_tool_result<T: std.Json>(value: T, is_err: bool) -> mcp.Tool.Result {
@@ -156,7 +156,7 @@ priv fn make_tool_result<T: std.Json>(value: T, is_err: bool) -> mcp.Tool.Result
     }
 }
 
-pub fn build_mcp_catalog(opts: McpServerOpts) -> mcp.Catalog fails { mcp.Error } {
+pub fn build_mcp_catalog(opts: McpServerConfig) -> mcp.Catalog fails { mcp.Error } {
     let empty_schema = mcp.Schema.empty_object()
     let id_schema = mcp.Schema.parse(
         r#"{"type":"object","properties":{"id":{"type":"string","description":"Configured entry ID from Syncer (use list_entries to discover IDs)."}},"required":["id"],"additionalProperties":false}"#,
@@ -254,7 +254,7 @@ pub fn build_mcp_catalog(opts: McpServerOpts) -> mcp.Catalog fails { mcp.Error }
     })?
 }
 
-pub fn build_mcp_session(opts: McpServerOpts) -> mcp.Session fails { mcp.Error } {
+pub fn build_mcp_session(opts: McpServerConfig) -> mcp.Session fails { mcp.Error } {
     let catalog = build_mcp_catalog(opts)?
     let cfg = mcp.Session.Config.new("syncer", SYNCER_VERSION.clone())
     cfg.instructions = .Some(
@@ -649,9 +649,11 @@ pub fn handle_mcp_event(
             if uri == MCP_URI_ENTRIES {
                 let payload = build_list_entries_payload(st)
                 let text = std.json.encode(payload)
-                let _ = session.reply_resource_contents(cid, [
-                    .Text { uri, mime_type: .Some("application/json"), text }
-                ])
+                if (try session.reply_resource_contents(cid, [
+                    .Text { uri: uri.clone(), mime_type: .Some("application/json"), text }
+                ])) is .Err(e) {
+                    let _ = session.reply_error(cid, mcp.resource_not_found(uri, e.message))
+                }
                 return
             }
             if parse_status_resource_id(uri) is .Some(id) {
@@ -659,9 +661,11 @@ pub fn handle_mcp_event(
                 if find_config_entry(cfg, id) is .Some(rc) {
                     let detail = build_entry_detail(rc, cfg)
                     let text = std.json.encode(detail)
-                    let _ = session.reply_resource_contents(cid, [
-                        .Text { uri, mime_type: .Some("application/json"), text }
-                    ])
+                    if (try session.reply_resource_contents(cid, [
+                        .Text { uri: uri.clone(), mime_type: .Some("application/json"), text }
+                    ])) is .Err(e) {
+                        let _ = session.reply_error(cid, mcp.resource_not_found(uri, e.message))
+                    }
                     return
                 }
             }
@@ -676,7 +680,7 @@ pub fn run_mcp_stdio(
     pid: u32,
     self_exe: str,
     base_env: Vec<str>,
-    opts: McpServerOpts,
+    opts: McpServerConfig,
 ) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, SecHost, ui.desktop.CredentialHost } {
     let st = McpServerState {
         home: home.clone()
